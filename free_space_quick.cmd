@@ -1,4 +1,6 @@
 @echo off
+rem Purpose: run the default Disk Cleanup pass.
+
 setlocal EnableExtensions DisableDelayedExpansion
 set "NODEFAULTCURRENTDIRECTORYINEXEPATH=1"
 cd /d "%SystemRoot%\System32" >nul 2>&1
@@ -39,6 +41,7 @@ echo Disk Cleanup finished.
 call :pause_end
 exit /b 0
 
+rem Subroutine :pause_end.
 :pause_end
 timeout /t 10 /nobreak >nul 2>&1
 if errorlevel 1 ping -n 11 127.0.0.1 >nul

@@ -10,6 +10,7 @@ if %errorlevel% neq 0 (
 )
 
 reg add "HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Control\FileSystem" /v LongPathsEnabled /t REG_DWORD /d 1 /f
+rem LongPathsEnabled was written, so tell the operator a restart may be needed.
 if %errorlevel% equ 0 (
     echo LongPathsEnabled has been set to 1.
     echo You may need to restart for all applications to pick up the change.

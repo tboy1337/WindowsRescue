@@ -1,4 +1,6 @@
 @echo off
+rem Purpose: reset the TCP/IP stack after confirmation.
+
 setlocal EnableExtensions DisableDelayedExpansion
 set "NODEFAULTCURRENTDIRECTORYINEXEPATH=1"
 cd /d "%SystemRoot%\System32" >nul 2>&1
@@ -17,7 +19,7 @@ exit /b 1
 
 :admin_ok
 echo This resets the TCP/IP stack. Windows must be restarted before the reset is used.
-choice /C YN /M "Reset TCP/IP now"
+"%SystemRoot%\System32\choice.exe" /C YN /M "Reset TCP/IP now"
 if errorlevel 2 (
     echo Reset cancelled.
     call :pause_end
@@ -35,6 +37,7 @@ if not "%RC%"=="0" (
 call :pause_end
 exit /b 0
 
+rem Subroutine :pause_end.
 :pause_end
 timeout /t 10 /nobreak >nul 2>&1
 if errorlevel 1 ping -n 11 127.0.0.1 >nul

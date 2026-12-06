@@ -1,4 +1,6 @@
 @echo off
+rem Purpose: verify, salvage, or reset the WMI repository.
+
 setlocal EnableExtensions DisableDelayedExpansion
 set "NODEFAULTCURRENTDIRECTORYINEXEPATH=1"
 cd /d "%SystemRoot%\System32" >nul 2>&1
@@ -49,9 +51,11 @@ if "%RC%"=="0" goto :start_service
 echo Salvage failed with exit code %RC%. Resetting the repository as a last resort...
 winmgmt /resetrepository >>"%LOGFILE%" 2>&1
 set "RC=%ERRORLEVEL%"
+rem The repository could not be reset, so start WMI again and stop.
 if not "%RC%"=="0" (
     echo ERROR: Could not reset the WMI repository. Exit code %RC%.
     net start winmgmt >>"%LOGFILE%" 2>&1
+    if errorlevel 1 echo Warning: the previous command failed.
     call :pause_end
     exit /b 1
 )
@@ -77,6 +81,7 @@ echo Log: %LOGFILE%
 call :pause_end
 exit /b 0
 
+rem Subroutine :pause_end.
 :pause_end
 timeout /t 10 /nobreak >nul 2>&1
 if errorlevel 1 ping -n 11 127.0.0.1 >nul

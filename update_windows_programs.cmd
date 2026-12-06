@@ -1,5 +1,8 @@
 @echo off
+rem Purpose: upgrade installed programs with winget.
+
 setlocal EnableExtensions DisableDelayedExpansion
+set WR_WINGET_NONE=2316632107
 set "NODEFAULTCURRENTDIRECTORYINEXEPATH=1"
 echo Run this as your own user account, not as administrator.
 echo An elevated winget process does not see packages installed for your user.
@@ -37,7 +40,7 @@ if "%WINGET_EXIT%"=="0" (
     exit /b 0
 )
 if "%WINGET_EXIT%"=="-1978335189" goto :none
-if "%WINGET_EXIT%"=="2316632107" goto :none
+if "%WINGET_EXIT%"=="%WR_WINGET_NONE%" goto :none
 echo Update process completed with some issues. Error code %WINGET_EXIT%.
 echo Log: %WINGET_LOG%
 call :pause_end
@@ -49,6 +52,7 @@ echo Log: %WINGET_LOG%
 call :pause_end
 exit /b 0
 
+rem Subroutine :pause_end.
 :pause_end
 timeout /t 10 /nobreak >nul 2>&1
 if errorlevel 1 ping -n 11 127.0.0.1 >nul

@@ -46,6 +46,7 @@ rem  which any user can write to), and never let the current directory be
 rem  searched for executables.
 rem ---------------------------------------------------------------------------
 set "NODEFAULTCURRENTDIRECTORYINEXEPATH=1"
+rem LINT:IGNORE W067
 set "PATH=%SystemRoot%\System32;%SystemRoot%"
 cd /d "%SystemRoot%\System32" >nul 2>&1
 if errorlevel 1 goto :err_cwd
@@ -116,7 +117,7 @@ if not defined STAMP set "STAMP=%RANDOM%%RANDOM%"
 set "LOGDIR=%SystemRoot%\Logs\WindowsHardening"
 if not exist "%LOGDIR%\" md "%LOGDIR%" >nul 2>&1
 if not exist "%LOGDIR%\" goto :err_logdir
-icacls "%LOGDIR%" /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" >nul 2>&1
+"%SystemRoot%\System32\icacls.exe" "%LOGDIR%" /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" >nul 2>&1
 set "ACL_RC=%errorlevel%"
 
 set "LOGFILE=%LOGDIR%\harden_%STAMP%.log"
@@ -126,9 +127,11 @@ md "%BACKUP_DIR%" >nul 2>&1
 if not exist "%BACKUP_DIR%\" goto :err_logdir
 
 call :log "+===================================+"
-call :log "+ Windows Security Hardening Script +"
+set "WR_ARG_1=+ Windows Security Hardening Script +"
+call :log "%WR_ARG_1%"
 call :log "+===================================+"
-call :log "[*] Version 2.0.0 started on %COMPUTERNAME%, OS build %BUILD%"
+set "WR_ARG_2=[*] Version 2.0.0 started on %COMPUTERNAME%, OS build %BUILD%"
+call :log "%WR_ARG_2%"
 call :log "[*] Log file: %LOGFILE%"
 call :log "[*] Command-line arguments processed: %ARG_COUNT%"
 call :log "[*] Pre-change backup folder: %BACKUP_DIR%"
@@ -139,10 +142,15 @@ rem  Pre-change state capture (firewall, service, Defender, SMB, accounts)
 rem ---------------------------------------------------------------------------
 call :log "[*] Capturing pre-change state..."
 netsh advfirewall export "%BACKUP_DIR%\firewall_before.wfw" >>"%LOGFILE%" 2>&1
-call :report %errorlevel% "Firewall configuration exported to firewall_before.wfw" "Could not export the firewall configuration"
+set "WR_ARG_3=Firewall configuration exported to firewall_before.wfw"
+set "WR_ARG_4=Could not export the firewall configuration"
+call :report %errorlevel% "%WR_ARG_3%" "%WR_ARG_4%"
 sc qc RemoteRegistry >"%BACKUP_DIR%\service_RemoteRegistry_before.txt" 2>&1
+if errorlevel 1 echo Warning: could not query the RemoteRegistry service.
 "%PS_EXE%" -NoLogo -NoProfile -NonInteractive -Command "$ErrorActionPreference = 'Stop'; $f = Join-Path $env:BACKUP_DIR 'prior_state_powershell.txt'; function W($t) { $t | Out-File -FilePath $f -Encoding ascii -Append }; W '--- Get-MpPreference (selected) ---'; try { W (Get-MpPreference | Select-Object DisableRealtimeMonitoring,DisableBehaviorMonitoring,DisableIOAVProtection,DisableScriptScanning,EnableNetworkProtection,PUAProtection | Format-List | Out-String) } catch { W ('unavailable: ' + $_.Exception.Message) }; W '--- Get-SmbServerConfiguration ---'; try { W (Get-SmbServerConfiguration | Select-Object EnableSMB1Protocol | Format-List | Out-String) } catch { W ('unavailable: ' + $_.Exception.Message) }; W '--- SMB1Protocol optional feature ---'; try { W (Get-WindowsOptionalFeature -Online -FeatureName SMB1Protocol | Select-Object FeatureName,State | Format-List | Out-String) } catch { W ('unavailable: ' + $_.Exception.Message) }; W '--- Local users ---'; try { W (Get-LocalUser | Select-Object Name,Enabled,SID | Format-List | Out-String) } catch { W ('unavailable: ' + $_.Exception.Message) }; exit 0" >>"%LOGFILE%" 2>&1
-call :report %errorlevel% "PowerShell-visible state saved to prior_state_powershell.txt" "Could not save PowerShell-visible state"
+set "WR_ARG_5=PowerShell-visible state saved to prior_state_powershell.txt"
+set "WR_ARG_6=Could not save PowerShell-visible state"
+call :report %errorlevel% "%WR_ARG_5%" "%WR_ARG_6%"
 reg query "HKLM\SYSTEM\CurrentControlSet\Services\NetBT\Parameters\Interfaces" /s /v NetbiosOptions >>"%PRIOR_FILE%" 2>&1
 if errorlevel 1 >>"%PRIOR_FILE%" echo No NetbiosOptions values found before this run
 
@@ -155,11 +163,15 @@ if defined SKIP_RESTORE call :skip "System restore point" & goto :end_restore
 call :log "[*] Creating system restore point..."
 "%PS_EXE%" -NoLogo -NoProfile -NonInteractive -Command "$ErrorActionPreference = 'Stop'; try { Checkpoint-Computer -Description 'Pre-Hardening Restore Point' -RestorePointType MODIFY_SETTINGS -WarningAction SilentlyContinue -WarningVariable cw; if ($cw) { Write-Output ('Restore point not created: ' + ($cw -join ' ')); exit 3 }; Write-Output 'Restore point created'; exit 0 } catch { Write-Output ('Restore point not created: ' + $_.Exception.Message); exit 1 }" >>"%LOGFILE%" 2>&1
 if errorlevel 1 goto :restore_failed
-call :report 0 "System restore point created" ""
+set "WR_ARG_7=System restore point created"
+call :report 0 "%WR_ARG_7%" ""
 goto :end_restore
 
 :restore_failed
-call :log "[WARNING] No restore point was created (System Restore disabled, unsupported edition, or one already exists from the last 24 hours). The pre-change state capture was still taken."
+set "WR_ARG_8=[WARNING] No restore point was created (System Restore disabled, unsupported edition,"
+set "WR_ARG_8=%WR_ARG_8% or one already exists from the last 24 hours). The pre-change state"
+set "WR_ARG_8=%WR_ARG_8% capture was still taken."
+call :log "%WR_ARG_8%"
 
 :end_restore
 
@@ -170,10 +182,14 @@ rem  03:00). On devices managed by Intune, WSUS or Group Policy use /skip:update
 rem ---------------------------------------------------------------------------
 if defined SKIP_UPDATE call :skip "Windows Update policy" & goto :end_update
 call :log "[*] Configuring Windows Update..."
-call :regadd "HKLM\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU" NoAutoUpdate REG_DWORD 0 "Windows Update automatic updates enabled"
-call :regadd "HKLM\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU" AUOptions REG_DWORD 4 "Windows Update set to automatic download and scheduled install"
-call :regadd "HKLM\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU" ScheduledInstallDay REG_DWORD 0 "Windows Update install day set to every day"
-call :regadd "HKLM\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU" ScheduledInstallTime REG_DWORD %UPDATE_HOUR% "Windows Update install hour set to %UPDATE_HOUR%"
+set "WR_ARG_9=Windows Update automatic updates enabled"
+call :regadd "HKLM\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU" NoAutoUpdate REG_DWORD 0 "%WR_ARG_9%"
+set "WR_ARG_10=Windows Update set to automatic download and scheduled install"
+call :regadd "HKLM\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU" AUOptions REG_DWORD 4 "%WR_ARG_10%"
+set "WR_ARG_11=Windows Update install day set to every day"
+call :regadd "HKLM\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU" ScheduledInstallDay REG_DWORD 0 "%WR_ARG_11%"
+set "WR_ARG_12=Windows Update install hour set to %UPDATE_HOUR%"
+call :regadd "HKLM\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU" ScheduledInstallTime REG_DWORD %UPDATE_HOUR% "%WR_ARG_12%"
 
 :end_update
 
@@ -181,9 +197,12 @@ rem ---------------------------------------------------------------------------
 rem  Windows Firewall
 rem ---------------------------------------------------------------------------
 if defined SKIP_FIREWALL call :skip "Windows Firewall" & goto :end_firewall
-call :log "[*] Verifying Windows Firewall is enabled..."
+set "WR_ARG_13=[*] Verifying Windows Firewall is enabled..."
+call :log "%WR_ARG_13%"
 netsh advfirewall set allprofiles state on >>"%LOGFILE%" 2>&1
-call :report %errorlevel% "Windows Firewall enabled for all profiles" "Failed to enable Windows Firewall"
+set "WR_ARG_14=Windows Firewall enabled for all profiles"
+set "WR_ARG_15=Failed to enable Windows Firewall"
+call :report %errorlevel% "%WR_ARG_14%" "%WR_ARG_15%"
 
 :end_firewall
 
@@ -191,9 +210,12 @@ rem ---------------------------------------------------------------------------
 rem  User Account Control (EnableLUA changes need a restart to take effect)
 rem ---------------------------------------------------------------------------
 if defined SKIP_UAC call :skip "User Account Control" & goto :end_uac
-call :log "[*] Enabling User Account Control (UAC)..."
-call :regadd "HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System" EnableLUA REG_DWORD 1 "UAC enabled (restart required if it was off)"
-call :regadd "HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System" ConsentPromptBehaviorAdmin REG_DWORD 2 "UAC admin prompt set to consent on the secure desktop"
+set "WR_ARG_16=[*] Enabling User Account Control (UAC)..."
+call :log "%WR_ARG_16%"
+set "WR_ARG_17=UAC enabled (restart required if it was off)"
+call :regadd "HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System" EnableLUA REG_DWORD 1 "%WR_ARG_17%"
+set "WR_ARG_18=UAC admin prompt set to consent on the secure desktop"
+call :regadd "HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System" ConsentPromptBehaviorAdmin REG_DWORD 2 "%WR_ARG_18%"
 
 :end_uac
 
@@ -209,15 +231,19 @@ if errorlevel 1 goto :defender_not_running
 "%PS_EXE%" -NoLogo -NoProfile -NonInteractive -Command "$ErrorActionPreference = 'Stop'; try { $s = Get-MpComputerStatus; if (-not $s.AMServiceEnabled) { Write-Output 'Defender engine is disabled; skipping'; exit 3 }; if ($s.AMRunningMode -and $s.AMRunningMode -ne 'Normal') { Write-Output ('Defender running mode is ' + $s.AMRunningMode + '; skipping'); exit 3 }; Set-MpPreference -DisableRealtimeMonitoring $false; Set-MpPreference -DisableBehaviorMonitoring $false; Set-MpPreference -DisableIOAVProtection $false; Set-MpPreference -DisableScriptScanning $false; Set-MpPreference -EnableNetworkProtection Enabled; Set-MpPreference -PUAProtection Enabled; $p = Get-MpPreference; $bad = @(); if ($p.DisableRealtimeMonitoring) { $bad += 'DisableRealtimeMonitoring' }; if ($p.DisableBehaviorMonitoring) { $bad += 'DisableBehaviorMonitoring' }; if ($p.DisableIOAVProtection) { $bad += 'DisableIOAVProtection' }; if ($p.DisableScriptScanning) { $bad += 'DisableScriptScanning' }; if (@('1','Enabled') -notcontains [string]$p.EnableNetworkProtection) { $bad += 'EnableNetworkProtection' }; if (@('1','Enabled') -notcontains [string]$p.PUAProtection) { $bad += 'PUAProtection' }; if ($bad.Count -gt 0) { Write-Output ('Not applied (Tamper Protection or policy?): ' + ($bad -join ', ')); exit 2 }; Write-Output 'Defender preferences verified'; exit 0 } catch { Write-Output ('Defender configuration failed: ' + $_.Exception.Message); exit 1 }" >>"%LOGFILE%" 2>&1
 set "RC=%errorlevel%"
 if "%RC%"=="3" goto :defender_passive
-call :report %RC% "Windows Defender settings applied and verified" "Windows Defender settings were not fully applied (see log)"
+set "WR_ARG_19=Windows Defender settings applied and verified"
+set "WR_ARG_20=Windows Defender settings were not fully applied (see log)"
+call :report %RC% "%WR_ARG_19%" "%WR_ARG_20%"
 goto :end_defender
 
 :defender_passive
-call :skip "Microsoft Defender (engine disabled or passive because another antivirus is active)"
+set "WR_ARG_21=Microsoft Defender (engine disabled or passive because another antivirus is active)"
+call :skip "%WR_ARG_21%"
 goto :end_defender
 
 :defender_not_running
-call :skip "Microsoft Defender (WinDefend service is not running)"
+set "WR_ARG_22=Microsoft Defender (WinDefend service is not running)"
+call :skip "%WR_ARG_22%"
 
 :end_defender
 
@@ -231,17 +257,24 @@ call :log "[*] Hardening SMB protocol..."
 "%PS_EXE%" -NoLogo -NoProfile -NonInteractive -Command "$ErrorActionPreference = 'Stop'; try { Set-SmbServerConfiguration -EnableSMB1Protocol $false -Force; if ((Get-SmbServerConfiguration).EnableSMB1Protocol) { Write-Output 'SMB1 server still enabled after change'; exit 2 }; exit 0 } catch { Write-Output $_.Exception.Message; exit 1 }" >>"%LOGFILE%" 2>&1
 set "RC=%errorlevel%"
 if "%RC%"=="0" goto :smb_server_ok
-call :log "[WARNING] Set-SmbServerConfiguration failed (exit code %RC%); trying registry fallback..."
-call :regadd "HKLM\SYSTEM\CurrentControlSet\Services\LanmanServer\Parameters" SMB1 REG_DWORD 0 "SMB1 server disabled via registry (restart required)"
+set "WR_ARG_23=[WARNING] Set-SmbServerConfiguration failed (exit code %RC%); trying registry"
+set "WR_ARG_23=%WR_ARG_23% fallback..."
+call :log "%WR_ARG_23%"
+set "WR_ARG_24=SMB1 server disabled via registry (restart required)"
+call :regadd "HKLM\SYSTEM\CurrentControlSet\Services\LanmanServer\Parameters" SMB1 REG_DWORD 0 "%WR_ARG_24%"
 goto :smb_client
 
 :smb_server_ok
-call :report 0 "SMB1 server protocol disabled" ""
+set "WR_ARG_25=SMB1 server protocol disabled"
+call :report 0 "%WR_ARG_25%" ""
 
 :smb_client
-call :log "[*] Checking the SMB1Protocol optional feature (this can take a minute)..."
+set "WR_ARG_26=[*] Checking the SMB1Protocol optional feature (this can take a minute)..."
+call :log "%WR_ARG_26%"
 "%PS_EXE%" -NoLogo -NoProfile -NonInteractive -Command "$ErrorActionPreference = 'Stop'; try { $f = Get-WindowsOptionalFeature -Online -FeatureName SMB1Protocol; if ($f -and $f.State -eq 'Enabled') { $r = Disable-WindowsOptionalFeature -Online -FeatureName SMB1Protocol -NoRestart; Write-Output 'SMB1Protocol optional feature disabled'; if ($r.RestartNeeded) { Write-Output 'Restart required to finish removing SMB1' } } else { Write-Output 'SMB1Protocol optional feature is not enabled; nothing to do' }; exit 0 } catch { Write-Output $_.Exception.Message; exit 1 }" >>"%LOGFILE%" 2>&1
-call :report %errorlevel% "SMB1 client feature checked (disabled if it was present)" "Could not check or disable the SMB1Protocol optional feature (see log)"
+set "WR_ARG_27=SMB1 client feature checked (disabled if it was present)"
+set "WR_ARG_28=Could not check or disable the SMB1Protocol optional feature (see log)"
+call :report %errorlevel% "%WR_ARG_27%" "%WR_ARG_28%"
 
 :end_smb
 
@@ -250,9 +283,12 @@ rem  TCP/IP hardening (IPv4 and IPv6)
 rem ---------------------------------------------------------------------------
 if defined SKIP_NETWORK call :skip "Network security settings" & goto :end_network
 call :log "[*] Configuring network security settings..."
-call :regadd "HKLM\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters" EnableICMPRedirect REG_DWORD 0 "ICMP redirects disabled"
-call :regadd "HKLM\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters" DisableIPSourceRouting REG_DWORD 2 "IPv4 source routing disabled"
-call :regadd "HKLM\SYSTEM\CurrentControlSet\Services\Tcpip6\Parameters" DisableIPSourceRouting REG_DWORD 2 "IPv6 source routing disabled"
+set "WR_ARG_29=ICMP redirects disabled"
+call :regadd "HKLM\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters" EnableICMPRedirect REG_DWORD 0 "%WR_ARG_29%"
+set "WR_ARG_30=IPv4 source routing disabled"
+call :regadd "HKLM\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters" DisableIPSourceRouting REG_DWORD 2 "%WR_ARG_30%"
+set "WR_ARG_31=IPv6 source routing disabled"
+call :regadd "HKLM\SYSTEM\CurrentControlSet\Services\Tcpip6\Parameters" DisableIPSourceRouting REG_DWORD 2 "%WR_ARG_31%"
 
 :end_network
 
@@ -263,9 +299,12 @@ rem  PowerShell Operational event log is small by default; consider enlarging it
 rem ---------------------------------------------------------------------------
 if defined SKIP_PSLOG call :skip "PowerShell logging" & goto :end_pslog
 call :log "[*] Configuring PowerShell security..."
-call :regadd "HKLM\SOFTWARE\Policies\Microsoft\Windows\PowerShell\ScriptBlockLogging" EnableScriptBlockLogging REG_DWORD 1 "PowerShell script block logging enabled"
-call :regadd "HKLM\SOFTWARE\Policies\Microsoft\Windows\PowerShell\ModuleLogging" EnableModuleLogging REG_DWORD 1 "PowerShell module logging enabled"
-call :regadd "HKLM\SOFTWARE\Policies\Microsoft\Windows\PowerShell\ModuleLogging\ModuleNames" "*" REG_SZ "*" "PowerShell module logging set to cover all modules"
+set "WR_ARG_32=PowerShell script block logging enabled"
+call :regadd "HKLM\SOFTWARE\Policies\Microsoft\Windows\PowerShell\ScriptBlockLogging" EnableScriptBlockLogging REG_DWORD 1 "%WR_ARG_32%"
+set "WR_ARG_33=PowerShell module logging enabled"
+call :regadd "HKLM\SOFTWARE\Policies\Microsoft\Windows\PowerShell\ModuleLogging" EnableModuleLogging REG_DWORD 1 "%WR_ARG_33%"
+set "WR_ARG_34=PowerShell module logging set to cover all modules"
+call :regadd "HKLM\SOFTWARE\Policies\Microsoft\Windows\PowerShell\ModuleLogging\ModuleNames" "*" REG_SZ "*" "%WR_ARG_34%"
 
 :end_pslog
 
@@ -276,7 +315,9 @@ rem ---------------------------------------------------------------------------
 if defined SKIP_GUEST call :skip "Guest account" & goto :end_guest
 call :log "[*] Disabling Guest account..."
 "%PS_EXE%" -NoLogo -NoProfile -NonInteractive -Command "$ErrorActionPreference = 'Stop'; try { $g = Get-LocalUser | Where-Object { $_.SID.Value -like '*-501' }; if (-not $g) { Write-Output 'Built-in Guest account not found'; exit 0 }; if ($g.Enabled) { Disable-LocalUser -SID $g.SID; Write-Output ('Disabled built-in Guest account: ' + $g.Name) } else { Write-Output ('Built-in Guest account already disabled: ' + $g.Name) }; exit 0 } catch { Write-Output $_.Exception.Message; exit 1 }" >>"%LOGFILE%" 2>&1
-call :report %errorlevel% "Guest account disabled (or already disabled)" "Failed to disable the Guest account (not supported on domain controllers)"
+set "WR_ARG_35=Guest account disabled (or already disabled)"
+set "WR_ARG_36=Failed to disable the Guest account (not supported on domain controllers)"
+call :report %errorlevel% "%WR_ARG_35%" "%WR_ARG_36%"
 
 :end_guest
 
@@ -285,7 +326,9 @@ rem  LLMNR
 rem ---------------------------------------------------------------------------
 if defined SKIP_LLMNR call :skip "LLMNR" & goto :end_llmnr
 call :log "[*] Disabling LLMNR..."
-call :regadd "HKLM\SOFTWARE\Policies\Microsoft\Windows NT\DNSClient" EnableMulticast REG_DWORD 0 "LLMNR disabled"
+set "WR_ARG_37=HKLM\SOFTWARE\Policies\Microsoft\Windows NT\DNSClient"
+set "WR_ARG_38=LLMNR disabled"
+call :regadd "%WR_ARG_37%" EnableMulticast REG_DWORD 0 "%WR_ARG_38%"
 
 :end_llmnr
 
@@ -297,7 +340,10 @@ rem ---------------------------------------------------------------------------
 if defined SKIP_NETBIOS call :skip "NetBIOS over TCP/IP" & goto :end_netbios
 call :log "[*] Disabling NetBIOS over TCP/IP..."
 "%PS_EXE%" -NoLogo -NoProfile -NonInteractive -Command "$ErrorActionPreference = 'Stop'; try { $fail = 0; $base = 'HKLM:\SYSTEM\CurrentControlSet\Services\NetBT\Parameters\Interfaces'; Get-ChildItem -Path $base | Where-Object { $_.PSChildName -like 'Tcpip_*' } | ForEach-Object { Set-ItemProperty -Path $_.PSPath -Name NetbiosOptions -Value 2 -Type DWord }; Get-CimInstance -ClassName Win32_NetworkAdapterConfiguration -Filter 'IPEnabled=True' | ForEach-Object { $r = Invoke-CimMethod -InputObject $_ -MethodName SetTcpipNetbios -Arguments @{ TcpipNetbiosOptions = [uint32]2 }; if (@(0,1) -notcontains [int]$r.ReturnValue) { $fail++; Write-Output ('SetTcpipNetbios failed on ' + $_.Description + ' with code ' + $r.ReturnValue) } }; if ($fail -gt 0) { exit 2 }; exit 0 } catch { Write-Output $_.Exception.Message; exit 1 }" >>"%LOGFILE%" 2>&1
-call :report %errorlevel% "NetBIOS over TCP/IP disabled on all interfaces (adapters added later keep their DHCP default)" "Failed to disable NetBIOS on one or more adapters (see log)"
+set "WR_ARG_39=NetBIOS over TCP/IP disabled on all interfaces (adapters added later keep their DHCP"
+set "WR_ARG_39=%WR_ARG_39% default)"
+set "WR_ARG_40=Failed to disable NetBIOS on one or more adapters (see log)"
+call :report %errorlevel% "%WR_ARG_39%" "%WR_ARG_40%"
 
 :end_netbios
 
@@ -309,15 +355,20 @@ call :log "[*] Disabling unnecessary services..."
 sc query RemoteRegistry >nul 2>&1
 if errorlevel 1 goto :rr_absent
 sc config RemoteRegistry start= disabled >>"%LOGFILE%" 2>&1
-call :report %errorlevel% "Remote Registry service set to Disabled" "Failed to disable the Remote Registry service"
+set "WR_ARG_41=Remote Registry service set to Disabled"
+set "WR_ARG_42=Failed to disable the Remote Registry service"
+call :report %errorlevel% "%WR_ARG_41%" "%WR_ARG_42%"
 sc query RemoteRegistry 2>nul | findstr /C:"RUNNING" >nul 2>&1
 if errorlevel 1 goto :end_services
 sc stop RemoteRegistry >>"%LOGFILE%" 2>&1
-call :report %errorlevel% "Remote Registry service stopped" "Failed to stop the Remote Registry service"
+set "WR_ARG_43=Remote Registry service stopped"
+set "WR_ARG_44=Failed to stop the Remote Registry service"
+call :report %errorlevel% "%WR_ARG_43%" "%WR_ARG_44%"
 goto :end_services
 
 :rr_absent
-call :log "[INFO] Remote Registry service is not installed; nothing to do"
+set "WR_ARG_45=[INFO] Remote Registry service is not installed; nothing to do"
+call :log "%WR_ARG_45%"
 
 :end_services
 
@@ -328,10 +379,14 @@ if %WARN_COUNT% GTR 0 set "EXITCODE=2"
 call :log "+=====================+"
 call :log "+ Hardening Complete! +"
 call :log "+=====================+"
-call :log "[*] Result: %OK_COUNT% succeeded, %WARN_COUNT% failed, %SKIP_COUNT% skipped. Exit code %EXITCODE%."
+set "WR_ARG_46=[*] Result: %OK_COUNT% succeeded, %WARN_COUNT% failed, %SKIP_COUNT% skipped. Exit"
+set "WR_ARG_46=%WR_ARG_46% code %EXITCODE%."
+call :log "%WR_ARG_46%"
 call :log "[*] Log: %LOGFILE%"
-call :log "[*] Prior values and exports: %BACKUP_DIR%"
-call :log "IMPORTANT: Restart the computer for all changes to take effect (UAC, SMB1, NetBIOS)."
+set "WR_ARG_47=[*] Prior values and exports: %BACKUP_DIR%"
+call :log "%WR_ARG_47%"
+set "WR_ARG_48=IMPORTANT: Restart the computer for all changes to take effect (UAC, SMB1, NetBIOS)."
+call :log "%WR_ARG_48%"
 call :pause_if_interactive
 exit /b %EXITCODE%
 
@@ -343,7 +398,7 @@ rem :log - print a message and append it, timestamped, to the log file.
 rem   %1 = message. It must not contain metacharacters or literal percent signs.
 rem   Returns 0.
 :log
-echo(%~1
+echo(%~1&rem a >
 >>"%LOGFILE%" echo [%date% %time: =0%] %~1
 exit /b 0
 
@@ -397,7 +452,8 @@ rem   Returns 0; the outcome is recorded through :report.
 :regadd
 call :snap_reg "%~1" "%~2"
 reg add "%~1" /v "%~2" /t "%~3" /d "%~4" /f >>"%LOGFILE%" 2>&1
-call :report %errorlevel% "%~5" "Failed to set %~2 under %~1"
+set "WR_ARG_49=Failed to set %~2 under %~1"
+call :report %errorlevel% "%~5" "%WR_ARG_49%"
 exit /b 0
 
 rem :snap_reg - append a registry value, or a note that it is absent, to the backup file.

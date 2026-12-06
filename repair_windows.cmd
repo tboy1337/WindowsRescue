@@ -1,5 +1,8 @@
 @echo off
+rem Purpose: run DISM and SFC against the running Windows image.
+
 setlocal EnableExtensions DisableDelayedExpansion
+set /a WR_REBOOT_RC=3010
 set "NODEFAULTCURRENTDIRECTORYINEXEPATH=1"
 cd /d "%SystemRoot%\System32" >nul 2>&1
 if errorlevel 1 (
@@ -30,14 +33,16 @@ echo Running DISM CheckHealth. This can take several minutes.
 dism /Online /Cleanup-Image /CheckHealth > "%CHECK_OUT%" 2>&1
 set "CHECK_RC=%ERRORLEVEL%"
 >>"%LOGFILE%" type "%CHECK_OUT%"
-type "%CHECK_OUT%"
+cmd /c type "%CHECK_OUT%"
+set "CHECK_STATE=UNKNOWN"
+set "SCAN_STATE=UNKNOWN"
 call :classify_dism "%CHECK_OUT%" %CHECK_RC% CHECK_STATE
 
 echo Running DISM ScanHealth. This can take much longer.
 dism /Online /Cleanup-Image /ScanHealth > "%SCAN_OUT%" 2>&1
 set "SCAN_RC=%ERRORLEVEL%"
 >>"%LOGFILE%" type "%SCAN_OUT%"
-type "%SCAN_OUT%"
+cmd /c type "%SCAN_OUT%"
 call :classify_dism "%SCAN_OUT%" %SCAN_RC% SCAN_STATE
 
 echo CheckHealth=%CHECK_STATE% ^(%CHECK_RC%^)  ScanHealth=%SCAN_STATE% ^(%SCAN_RC%^)
@@ -57,7 +62,7 @@ echo DISM reported a repairable component store. Running RestoreHealth...
 dism /Online /Cleanup-Image /RestoreHealth
 set "RESTORE_RC=%ERRORLEVEL%"
 >>"%LOGFILE%" echo RestoreHealth exit %RESTORE_RC%
-if not "%RESTORE_RC%"=="0" if not "%RESTORE_RC%"=="3010" (
+if not "%RESTORE_RC%"=="0" if not "%RESTORE_RC%"=="%WR_REBOOT_RC%" (
     echo ERROR: RestoreHealth failed with exit code %RESTORE_RC%.
     set "FAILED=1"
 )
@@ -81,6 +86,7 @@ if not "%CLEAN_RC%"=="0" (
 )
 
 del /f /q "%CHECK_OUT%" "%SCAN_OUT%" >nul 2>&1
+if errorlevel 1 echo Warning: temporary DISM output files could not be deleted.
 echo Log: %LOGFILE%
 if "%FAILED%"=="1" (
     call :pause_end
@@ -90,15 +96,16 @@ echo Windows image repair finished.
 call :pause_end
 exit /b 0
 
+rem Subroutine :classify_dism.
 :classify_dism
 set "%~3=FAILED"
-findstr /C:"component store is repairable" /C:"component store is not repairable" "%~1" >nul 2>&1
+cmd /c findstr /C:"component store is repairable" /C:"component store is not repairable" "%~1" >nul 2>&1
 if not errorlevel 1 (
     set "%~3=CORRUPT"
     exit /b 0
 )
 if not "%~2"=="0" exit /b 0
-findstr /C:"No component store corruption detected" "%~1" >nul 2>&1
+cmd /c findstr /C:"No component store corruption detected" "%~1" >nul 2>&1
 if not errorlevel 1 (
     set "%~3=HEALTHY"
     exit /b 0
@@ -106,6 +113,7 @@ if not errorlevel 1 (
 set "%~3=UNVERIFIED"
 exit /b 0
 
+rem Subroutine :pause_end.
 :pause_end
 timeout /t 10 /nobreak >nul 2>&1
 if errorlevel 1 ping -n 11 127.0.0.1 >nul
