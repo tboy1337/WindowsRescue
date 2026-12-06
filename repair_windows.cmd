@@ -1,112 +1,112 @@
 @echo off
-setlocal enabledelayedexpansion
-
-set "HAS_CORRUPTION=0"
-set "TEMP_FILE_1=%TEMP%\dism_checkhealth_%RANDOM%_%RANDOM%.txt"
-set "TEMP_FILE_2=%TEMP%\dism_scanhealth_%RANDOM%_%RANDOM%.txt"
-
-cd /d "%SystemDrive%" >nul 2>&1
-if %errorlevel% neq 0 (
-    echo Failed to change to %SystemDrive%.  Error code: %errorlevel%
-)
-
-net session >nul 2>&1
-if %errorlevel% neq 0 (
-    echo This script requires administrator privileges.
-    echo Please right-click and select "Run as administrator".
-    timeout /t 10 /nobreak
+setlocal EnableExtensions DisableDelayedExpansion
+set "NODEFAULTCURRENTDIRECTORYINEXEPATH=1"
+cd /d "%SystemRoot%\System32" >nul 2>&1
+if errorlevel 1 (
+    echo ERROR: Could not change to %SystemRoot%\System32.
     exit /b 1
 )
+fltmc >nul 2>&1
+if not errorlevel 1 goto :admin_ok
+net session >nul 2>&1
+if not errorlevel 1 goto :admin_ok
+echo This script requires administrator privileges.
+echo Right-click it and select "Run as administrator".
+call :pause_end
+exit /b 1
 
-echo Checking for corruption flags in the local Windows image...
-DISM /Online /Cleanup-Image /CheckHealth > "%TEMP_FILE_1%" 2>&1
-set "DISM_ERROR=!errorlevel!"
-if !DISM_ERROR! neq 0 (
-    echo Failed to check for corruption flags in the local Windows image.  Error code: !DISM_ERROR!
-) else (
-    findstr /c:"No component store corruption detected" "%TEMP_FILE_1%" >nul
-    if !errorlevel! neq 0 set "HAS_CORRUPTION=1"
+:admin_ok
+set "LOGDIR=%SystemRoot%\Logs\WindowsRescue"
+if not exist "%LOGDIR%\" md "%LOGDIR%" >nul 2>&1
+set "STAMP=%RANDOM%%RANDOM%"
+for /f "usebackq delims=" %%T in (`powershell.exe -NoLogo -NoProfile -NonInteractive -Command "Get-Date -Format yyyyMMdd_HHmmss"`) do set "STAMP=%%T"
+set "LOGFILE=%LOGDIR%\repair_windows_%STAMP%.log"
+set "CHECK_OUT=%TEMP%\windowsrescue_check_%RANDOM%.txt"
+set "SCAN_OUT=%TEMP%\windowsrescue_scan_%RANDOM%.txt"
+set "FAILED=0"
+>>"%LOGFILE%" echo Windows image repair started.
+
+echo Running DISM CheckHealth. This can take several minutes.
+dism /Online /Cleanup-Image /CheckHealth > "%CHECK_OUT%" 2>&1
+set "CHECK_RC=%ERRORLEVEL%"
+>>"%LOGFILE%" type "%CHECK_OUT%"
+type "%CHECK_OUT%"
+call :classify_dism "%CHECK_OUT%" %CHECK_RC% CHECK_STATE
+
+echo Running DISM ScanHealth. This can take much longer.
+dism /Online /Cleanup-Image /ScanHealth > "%SCAN_OUT%" 2>&1
+set "SCAN_RC=%ERRORLEVEL%"
+>>"%LOGFILE%" type "%SCAN_OUT%"
+type "%SCAN_OUT%"
+call :classify_dism "%SCAN_OUT%" %SCAN_RC% SCAN_STATE
+
+echo CheckHealth=%CHECK_STATE% ^(%CHECK_RC%^)  ScanHealth=%SCAN_STATE% ^(%SCAN_RC%^)
+if /I "%CHECK_STATE%"=="CORRUPT" goto :restore
+if /I "%SCAN_STATE%"=="CORRUPT" goto :restore
+if /I "%CHECK_STATE%"=="HEALTHY" if /I "%SCAN_STATE%"=="HEALTHY" (
+    echo DISM found no component store corruption. RestoreHealth was not run.
+    goto :sfc
+)
+echo DISM could not verify the component store, so RestoreHealth was not run.
+echo On a localized Windows install the English health text may be missing. Re-run from an English recovery image if a repair is still required.
+set "FAILED=1"
+goto :sfc
+
+:restore
+echo DISM reported a repairable component store. Running RestoreHealth...
+dism /Online /Cleanup-Image /RestoreHealth
+set "RESTORE_RC=%ERRORLEVEL%"
+>>"%LOGFILE%" echo RestoreHealth exit %RESTORE_RC%
+if not "%RESTORE_RC%"=="0" if not "%RESTORE_RC%"=="3010" (
+    echo ERROR: RestoreHealth failed with exit code %RESTORE_RC%.
+    set "FAILED=1"
 )
 
-echo Checking for corruption in the local Windows image...
-DISM /Online /Cleanup-Image /ScanHealth > "%TEMP_FILE_2%" 2>&1
-set "DISM_ERROR=!errorlevel!"
-if !DISM_ERROR! neq 0 (
-    echo Failed to check for corruption in the local Windows image.  Error code: !DISM_ERROR!
-) else (
-    findstr /c:"No component store corruption detected" "%TEMP_FILE_2%" >nul
-    if !errorlevel! neq 0 set "HAS_CORRUPTION=1"
+:sfc
+echo Running SFC. This can take a long time.
+sfc /scannow
+set "SFC_RC=%ERRORLEVEL%"
+>>"%LOGFILE%" echo SFC exit %SFC_RC%
+if not "%SFC_RC%"=="0" (
+    echo ERROR: SFC failed with exit code %SFC_RC%.
+    set "FAILED=1"
 )
 
-del "%TEMP_FILE_1%" >nul 2>&1
-if !errorlevel! neq 0 (
-    echo Failed to delete temporary file: %TEMP_FILE_1%.  Error code: !errorlevel!
+echo Cleaning the component store. This removes superseded updates, which then cannot be uninstalled.
+dism /Online /Cleanup-Image /StartComponentCleanup
+set "CLEAN_RC=%ERRORLEVEL%"
+>>"%LOGFILE%" echo StartComponentCleanup exit %CLEAN_RC%
+if not "%CLEAN_RC%"=="0" (
+    echo WARNING: Component cleanup failed with exit code %CLEAN_RC%.
 )
 
-del "%TEMP_FILE_2%" >nul 2>&1
-if !errorlevel! neq 0 (
-    echo Failed to delete temporary file: %TEMP_FILE_2%.  Error code: !errorlevel!
+del /f /q "%CHECK_OUT%" "%SCAN_OUT%" >nul 2>&1
+echo Log: %LOGFILE%
+if "%FAILED%"=="1" (
+    call :pause_end
+    exit /b 1
 )
+echo Windows image repair finished.
+call :pause_end
+exit /b 0
 
-if !HAS_CORRUPTION! equ 1 (
-    echo Corruption detected, restoring health of the local Windows image...
-    DISM /Online /Cleanup-Image /RestoreHealth >nul 2>&1
-    if !errorlevel! neq 0 (
-        echo Failed to restore the health of the local Windows image.  Error code: !errorlevel!
-    )
+:classify_dism
+set "%~3=FAILED"
+findstr /C:"component store is repairable" /C:"component store is not repairable" "%~1" >nul 2>&1
+if not errorlevel 1 (
+    set "%~3=CORRUPT"
+    exit /b 0
 )
-
-echo Checking integrity of all protected system files...
-sfc /scannow >nul 2>&1
-if !errorlevel! neq 0 (
-    echo Failed to check integrity of all protected system files.  Error code: !errorlevel!
+if not "%~2"=="0" exit /b 0
+findstr /C:"No component store corruption detected" "%~1" >nul 2>&1
+if not errorlevel 1 (
+    set "%~3=HEALTHY"
+    exit /b 0
 )
+set "%~3=UNVERIFIED"
+exit /b 0
 
-echo Deleting resources associated with corrupted mounted images...
-DISM /Cleanup-Mountpoints >nul 2>&1
-if !errorlevel! neq 0 (
-    echo Failed to delete resources associated with corrupted mounted images.  Error code: !errorlevel!
-)
-
-echo Analyzing component store...
-DISM /Online /Cleanup-Image /AnalyzeComponentStore >nul 2>&1
-if !errorlevel! neq 0 (
-    echo Failed to analyze component store.  Error code: !errorlevel!
-)
-
-echo Cleaning component store...
-DISM /Online /Cleanup-Image /StartComponentCleanup >nul 2>&1
-if !errorlevel! neq 0 (
-    echo Failed to clean component store.  Error code: !errorlevel!
-)
-
-echo Checking Windows Installer corruption...
-msiexec /unregserver >nul 2>&1
-if !errorlevel! neq 0 (
-    echo Failed to unregister Windows Installer.  Error code: !errorlevel!
-)
-
-timeout /t 2 /nobreak >nul 2>&1
-
-msiexec /regserver >nul 2>&1
-if !errorlevel! neq 0 (
-    echo Failed to register Windows Installer.  Error code: !errorlevel!
-)
-
-echo Checking COM+ components...
-regsvr32 /s ole32.dll >nul 2>&1
-if !errorlevel! neq 0 (
-    echo Failed to register OLE32.DLL.  Error code: !errorlevel!
-)
-
-regsvr32 /s oleaut32.dll >nul 2>&1
-if !errorlevel! neq 0 (
-    echo Failed to register OLEAUT32.DLL.  Error code: !errorlevel!
-)
-
-echo Windows repair completed.
-echo.
-
-timeout /t 10 /nobreak
-endlocal
+:pause_end
+timeout /t 10 /nobreak >nul 2>&1
+if errorlevel 1 ping -n 11 127.0.0.1 >nul
 exit /b 0

@@ -1,38 +1,50 @@
 @echo off
-setlocal enabledelayedexpansion
-
-cd /d "%SystemDrive%" >nul 2>&1
-if %errorlevel% neq 0 (
-    echo Failed to change to %SystemDrive%.  Error code: %errorlevel%
+setlocal EnableExtensions DisableDelayedExpansion
+set "NODEFAULTCURRENTDIRECTORYINEXEPATH=1"
+cd /d "%SystemRoot%\System32" >nul 2>&1
+if errorlevel 1 (
+    echo ERROR: Could not change to %SystemRoot%\System32.
+    exit /b 1
 )
-
+fltmc >nul 2>&1
+if not errorlevel 1 goto :admin_ok
 net session >nul 2>&1
-if %errorlevel% neq 0 (
-    echo This script requires administrator privileges.
-    echo Please right-click and select "Run as administrator".
-    timeout /t 10 /nobreak
+if not errorlevel 1 goto :admin_ok
+echo This script requires administrator privileges.
+echo Right-click it and select "Run as administrator".
+call :pause_end
+exit /b 1
+
+:admin_ok
+echo WARNING: Ultimate Performance turns off power saving. On a laptop it drains the battery faster.
+"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -Command "if (Get-CimInstance -ClassName Win32_Battery -ErrorAction SilentlyContinue) { exit 2 } else { exit 0 }"
+if errorlevel 2 echo A battery was detected. Switch back to Balanced when you are on battery power.
+set "GUID=e9a42b02-d5df-448d-aa00-03f14749eb61"
+powercfg /query %GUID% >nul 2>&1
+if not errorlevel 1 goto :activate
+echo The Ultimate Performance scheme is not installed. Creating it once.
+set "NEWGUID="
+for /f "tokens=4" %%G in ('powercfg -duplicatescheme %GUID% ^| findstr /I /C:"GUID:"') do set "NEWGUID=%%G"
+if not defined NEWGUID (
+    echo ERROR: Could not create the Ultimate Performance scheme.
+    call :pause_end
     exit /b 1
 )
+set "GUID=%NEWGUID%"
 
-echo Enabling ultimate power plan...
-set "NEW_GUID="
-for /f "tokens=4" %%G in ('powercfg -duplicatescheme e9a42b02-d5df-448d-aa00-03f14749eb61 2^>nul ^| findstr /i "GUID"') do (
-    set "NEW_GUID=%%G"
+:activate
+powercfg /setactive %GUID%
+set "RC=%ERRORLEVEL%"
+if not "%RC%"=="0" (
+    echo ERROR: Could not activate Ultimate Performance. Exit code %RC%.
+    call :pause_end
+    exit /b %RC%
 )
+echo Ultimate Performance is active. Scheme %GUID%.
+call :pause_end
+exit /b 0
 
-if not defined NEW_GUID (
-    echo Failed to enable ultimate power plan.  Could not duplicate scheme.
-    timeout /t 10 /nobreak
-    exit /b 1
-)
-
-powercfg -setactive !NEW_GUID!
-if !errorlevel! neq 0 (
-    echo Failed to activate ultimate power plan.  Error code: !errorlevel!
-    timeout /t 10 /nobreak
-    exit /b 1
-)
-
-echo Ultimate performance power plan is now active.
-timeout /t 10 /nobreak
+:pause_end
+timeout /t 10 /nobreak >nul 2>&1
+if errorlevel 1 ping -n 11 127.0.0.1 >nul
 exit /b 0

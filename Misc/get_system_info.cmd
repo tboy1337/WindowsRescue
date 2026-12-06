@@ -1,52 +1,215 @@
 @echo off
-setlocal
-
-cd /d "%SystemDrive%" >nul 2>&1
-if %errorlevel% neq 0 (
-    echo Failed to change to %SystemDrive%.  Error code: %errorlevel%
+setlocal EnableExtensions DisableDelayedExpansion
+set "NODEFAULTCURRENTDIRECTORYINEXEPATH=1"
+cd /d "%SystemRoot%\System32" >nul 2>&1
+if errorlevel 1 (
+    echo ERROR: Could not change to %SystemRoot%\System32.
+    exit /b 1
 )
 
-echo Creating system information report...
-for /f "usebackq delims=" %%I in (`powershell -NoProfile -Command "Get-Date -Format 'yyyyMMdd-HHmmss'" 2^>nul`) do set "timestamp=%%I"
-if not defined timestamp set "timestamp=%RANDOM%_%RANDOM%"
-set "outputFile=%~dp0SystemInfo_%timestamp%.txt"
-set "DXTEMP=%TEMP%\dxtemp_%RANDOM%_%RANDOM%.txt"
 
-echo === System Information Report === > "%outputFile%"
-echo Generated on: %date% %time% >> "%outputFile%"
-echo. >> "%outputFile%"
+if defined WINDOWSRESCUE_EXTRACT (
+    set "WR_PS1=%WINDOWSRESCUE_EXTRACT%"
+) else (
+    set "WR_PS1=%TEMP%\windowsrescue_sysinfo_%RANDOM%_%RANDOM%.ps1"
+)
+call :write_ps1
+if errorlevel 1 exit /b 1
+if defined WINDOWSRESCUE_EXTRACT exit /b 0
+set "STAMP=%RANDOM%%RANDOM%"
+for /f "usebackq delims=" %%T in (`"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -Command "Get-Date -Format yyyyMMdd-HHmmss"`) do set "STAMP=%%T"
+set "WINDOWSRESCUE_SYSINFO=%~dp0SystemInfo_%STAMP%.txt"
 
-:: Computer System Information
-call powershell -Command "$computerSystem = Get-CimInstance -ClassName Win32_ComputerSystem; '=== Computer System ===' | Out-File -FilePath '%outputFile%' -Append -Encoding UTF8; 'Manufacturer: ' + $computerSystem.Manufacturer | Out-File -FilePath '%outputFile%' -Append -Encoding UTF8; 'Model: ' + $computerSystem.Model | Out-File -FilePath '%outputFile%' -Append -Encoding UTF8; 'System Name: ' + $computerSystem.Name | Out-File -FilePath '%outputFile%' -Append -Encoding UTF8; 'Domain: ' + $computerSystem.Domain | Out-File -FilePath '%outputFile%' -Append -Encoding UTF8; 'Total Physical Memory (GB): ' + [math]::Round($computerSystem.TotalPhysicalMemory/1GB, 2) | Out-File -FilePath '%outputFile%' -Append -Encoding UTF8; '' | Out-File -FilePath '%outputFile%' -Append -Encoding UTF8"
+"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File "%WR_PS1%"
+set "RC=%ERRORLEVEL%"
+del /f /q "%WR_PS1%" >nul 2>&1
+call :pause_end
+exit /b %RC%
 
-:: Operating System Information
-call powershell -Command "$os = Get-CimInstance -ClassName Win32_OperatingSystem; '=== Operating System ===' | Out-File -FilePath '%outputFile%' -Append -Encoding UTF8; 'OS Name: ' + $os.Caption | Out-File -FilePath '%outputFile%' -Append -Encoding UTF8; 'Version: ' + $os.Version | Out-File -FilePath '%outputFile%' -Append -Encoding UTF8; 'Build Number: ' + $os.BuildNumber | Out-File -FilePath '%outputFile%' -Append -Encoding UTF8; 'Architecture: ' + $os.OSArchitecture | Out-File -FilePath '%outputFile%' -Append -Encoding UTF8; 'Install Date: ' + $os.InstallDate | Out-File -FilePath '%outputFile%' -Append -Encoding UTF8; 'Last Boot Time: ' + $os.LastBootUpTime | Out-File -FilePath '%outputFile%' -Append -Encoding UTF8; '' | Out-File -FilePath '%outputFile%' -Append -Encoding UTF8"
-
-:: Processor Information
-call powershell -Command "$processor = Get-CimInstance -ClassName Win32_Processor; '=== Processor Information ===' | Out-File -FilePath '%outputFile%' -Append -Encoding UTF8; 'CPU: ' + $processor.Name | Out-File -FilePath '%outputFile%' -Append -Encoding UTF8; 'Description: ' + $processor.Description | Out-File -FilePath '%outputFile%' -Append -Encoding UTF8; 'Manufacturer: ' + $processor.Manufacturer | Out-File -FilePath '%outputFile%' -Append -Encoding UTF8; 'Number of Cores: ' + $processor.NumberOfCores | Out-File -FilePath '%outputFile%' -Append -Encoding UTF8; 'Number of Logical Processors: ' + $processor.NumberOfLogicalProcessors | Out-File -FilePath '%outputFile%' -Append -Encoding UTF8; 'Max Clock Speed (GHz): ' + [math]::Round($processor.MaxClockSpeed/1000, 2) | Out-File -FilePath '%outputFile%' -Append -Encoding UTF8; 'L2 Cache Size (KB): ' + $processor.L2CacheSize | Out-File -FilePath '%outputFile%' -Append -Encoding UTF8; 'L3 Cache Size (KB): ' + $processor.L3CacheSize | Out-File -FilePath '%outputFile%' -Append -Encoding UTF8; '' | Out-File -FilePath '%outputFile%' -Append -Encoding UTF8"
-
-:: Memory Information
-call powershell -Command "$memory = Get-CimInstance -ClassName Win32_PhysicalMemory; '=== Memory Information ===' | Out-File -FilePath '%outputFile%' -Append -Encoding UTF8; foreach ($mem in $memory) { 'Memory Module:' | Out-File -FilePath '%outputFile%' -Append -Encoding UTF8; '  Manufacturer: ' + $mem.Manufacturer | Out-File -FilePath '%outputFile%' -Append -Encoding UTF8; '  Capacity (GB): ' + [math]::Round($mem.Capacity/1GB, 2) | Out-File -FilePath '%outputFile%' -Append -Encoding UTF8; '  Speed (MHz): ' + $mem.Speed | Out-File -FilePath '%outputFile%' -Append -Encoding UTF8; '  Memory Type: ' + $mem.MemoryType | Out-File -FilePath '%outputFile%' -Append -Encoding UTF8; '  Form Factor: ' + $mem.FormFactor | Out-File -FilePath '%outputFile%' -Append -Encoding UTF8; '  Bank Label: ' + $mem.BankLabel | Out-File -FilePath '%outputFile%' -Append -Encoding UTF8 }; '' | Out-File -FilePath '%outputFile%' -Append -Encoding UTF8"
-
-:: Graphics Information
-call powershell -Command "$videoController = Get-CimInstance -ClassName Win32_VideoController; '=== Graphics Information ===' | Out-File -FilePath '%outputFile%' -Append -Encoding UTF8; foreach ($gpu in $videoController) { 'Graphics Card:' | Out-File -FilePath '%outputFile%' -Append -Encoding UTF8; '  Name: ' + $gpu.Name | Out-File -FilePath '%outputFile%' -Append -Encoding UTF8; '  Video Processor: ' + $gpu.VideoProcessor | Out-File -FilePath '%outputFile%' -Append -Encoding UTF8; '  Driver Version: ' + $gpu.DriverVersion | Out-File -FilePath '%outputFile%' -Append -Encoding UTF8; $vramText = '  Video Memory (GB): '; try { Start-Process -FilePath 'dxdiag' -ArgumentList '/t', '%DXTEMP%' -Wait -WindowStyle Hidden; if (Test-Path '%DXTEMP%') { $dxContent = Get-Content '%DXTEMP%'; $memLine = $dxContent | Where-Object { $_ -match 'Dedicated Memory.*?(\d+)\s*MB' }; if ($memLine) { $vramMB = [regex]::Match($memLine[0], '(\d+)\s*MB').Groups[1].Value; $vramGB = [math]::Round([int]$vramMB / 1024, 2); $vramText += [string]$vramGB + ' (DXDIAG)' } else { if ($gpu.AdapterRAM -and $gpu.AdapterRAM -gt 0) { $vramText += [string]([math]::Round($gpu.AdapterRAM/1GB, 2)) + ' (WMI)' } else { $vramText += 'Not Available' } }; Remove-Item '%DXTEMP%' -ErrorAction SilentlyContinue } else { if ($gpu.AdapterRAM -and $gpu.AdapterRAM -gt 0) { $vramText += [string]([math]::Round($gpu.AdapterRAM/1GB, 2)) + ' (WMI)' } else { $vramText += 'Not Available' } } } catch { if ($gpu.AdapterRAM -and $gpu.AdapterRAM -gt 0) { $vramText += [string]([math]::Round($gpu.AdapterRAM/1GB, 2)) + ' (WMI)' } else { $vramText += 'Not Available' } }; $vramText | Out-File -FilePath '%outputFile%' -Append -Encoding UTF8; '  Current Resolution: ' + $gpu.CurrentHorizontalResolution + ' x ' + $gpu.CurrentVerticalResolution | Out-File -FilePath '%outputFile%' -Append -Encoding UTF8; '  Refresh Rate: ' + $gpu.CurrentRefreshRate + ' Hz' | Out-File -FilePath '%outputFile%' -Append -Encoding UTF8 }; '' | Out-File -FilePath '%outputFile%' -Append -Encoding UTF8"
-
-:: Motherboard Information
-call powershell -Command "$baseboard = Get-CimInstance -ClassName Win32_BaseBoard; '=== Motherboard Information ===' | Out-File -FilePath '%outputFile%' -Append -Encoding UTF8; 'Manufacturer: ' + $baseboard.Manufacturer | Out-File -FilePath '%outputFile%' -Append -Encoding UTF8; 'Product: ' + $baseboard.Product | Out-File -FilePath '%outputFile%' -Append -Encoding UTF8; 'Serial Number: ' + $baseboard.SerialNumber | Out-File -FilePath '%outputFile%' -Append -Encoding UTF8; '' | Out-File -FilePath '%outputFile%' -Append -Encoding UTF8"
-
-:: BIOS Information
-call powershell -Command "$bios = Get-CimInstance -ClassName Win32_BIOS; '=== BIOS Information ===' | Out-File -FilePath '%outputFile%' -Append -Encoding UTF8; 'BIOS Manufacturer: ' + $bios.Manufacturer | Out-File -FilePath '%outputFile%' -Append -Encoding UTF8; 'BIOS Version: ' + $bios.Version | Out-File -FilePath '%outputFile%' -Append -Encoding UTF8; 'BIOS Release Date: ' + $bios.ReleaseDate | Out-File -FilePath '%outputFile%' -Append -Encoding UTF8; 'SMBIOS Version: ' + $bios.SMBIOSBIOSVersion | Out-File -FilePath '%outputFile%' -Append -Encoding UTF8; '' | Out-File -FilePath '%outputFile%' -Append -Encoding UTF8"
-
-:: Storage Information
-:: Win32_DiskDrive.InterfaceType often reports IDE for SATA/AHCI disks; BusType from Get-PhysicalDisk is the actual interconnect.
-call powershell -Command "$disks = Get-CimInstance -ClassName Win32_DiskDrive; $physicalDisks = @(); try { $physicalDisks = @(Get-PhysicalDisk -ErrorAction Stop) } catch { Write-Warning ('Get-PhysicalDisk failed: ' + $_.Exception.Message) }; '=== Storage Information ===' | Out-File -FilePath '%outputFile%' -Append -Encoding UTF8; foreach ($disk in $disks) { $diskSerial = if ($disk.SerialNumber) { $disk.SerialNumber.Trim() } else { '' }; $physical = $physicalDisks | Where-Object { $_.DeviceId -eq ([string]$disk.Index) -or ($diskSerial -and $_.SerialNumber -and ($_.SerialNumber.Trim() -eq $diskSerial)) } | Select-Object -First 1; $interfaceType = if ($physical -and $physical.BusType) { [string]$physical.BusType } else { $disk.InterfaceType }; $mediaType = if ($physical -and $physical.MediaType) { [string]$physical.MediaType } else { $disk.MediaType }; 'Disk Drive:' | Out-File -FilePath '%outputFile%' -Append -Encoding UTF8; '  Model: ' + $disk.Model | Out-File -FilePath '%outputFile%' -Append -Encoding UTF8; '  Size (GB): ' + [math]::Round($disk.Size/1GB, 2) | Out-File -FilePath '%outputFile%' -Append -Encoding UTF8; '  Interface Type: ' + $interfaceType | Out-File -FilePath '%outputFile%' -Append -Encoding UTF8; '  Media Type: ' + $mediaType | Out-File -FilePath '%outputFile%' -Append -Encoding UTF8; '  Partitions: ' + $disk.Partitions | Out-File -FilePath '%outputFile%' -Append -Encoding UTF8 }; '' | Out-File -FilePath '%outputFile%' -Append -Encoding UTF8"
-
-:: Network Adapters Information
-call powershell -Command "$networkAdapters = Get-CimInstance -ClassName Win32_NetworkAdapter | Where-Object { $_.PhysicalAdapter -eq $true }; '=== Network Adapters ===' | Out-File -FilePath '%outputFile%' -Append -Encoding UTF8; foreach ($adapter in $networkAdapters) { 'Network Adapter:' | Out-File -FilePath '%outputFile%' -Append -Encoding UTF8; '  Name: ' + $adapter.Name | Out-File -FilePath '%outputFile%' -Append -Encoding UTF8; '  Manufacturer: ' + $adapter.Manufacturer | Out-File -FilePath '%outputFile%' -Append -Encoding UTF8; '  Adapter Type: ' + $adapter.AdapterType | Out-File -FilePath '%outputFile%' -Append -Encoding UTF8; '  MAC Address: ' + $adapter.MACAddress | Out-File -FilePath '%outputFile%' -Append -Encoding UTF8; '  Speed (Mbps): ' + ($adapter.Speed/1000000) | Out-File -FilePath '%outputFile%' -Append -Encoding UTF8 }; '' | Out-File -FilePath '%outputFile%' -Append -Encoding UTF8"
-
-echo System information has been exported to: %outputFile%
-
-timeout /t 10 /nobreak
-
+:write_ps1
+setlocal DisableDelayedExpansion
+(
+echo(# Write one system report. The output path comes from WINDOWSRESCUE_SYSINFO.
+echo($ErrorActionPreference = 'Stop'
+echo(
+echo(function Get-MemoryTypeName {
+echo(    param([uint16]$SmbiosType^)
+echo(    $names = @{
+echo(        20 = 'DDR'
+echo(        21 = 'DDR2'
+echo(        22 = 'DDR2 FB-DIMM'
+echo(        24 = 'DDR3'
+echo(        26 = 'DDR4'
+echo(        34 = 'DDR5'
+echo(    }
+echo(    if ($names.ContainsKey([int]$SmbiosType^)^) {
+echo(        return $names[[int]$SmbiosType]
+echo(    }
+echo(    if ($SmbiosType -eq 0^) { return 'Unknown' }
+echo(    return ('SMBIOS type {0}' -f $SmbiosType^)
+echo(}
+echo(
+echo(function Get-AdapterRamNote {
+echo(    param($Bytes^)
+echo(    if ($null -eq $Bytes^) { return 'Not available' }
+echo(    $raw = [uint32]$Bytes
+echo(    if ($raw -eq 0^) { return 'Not available' }
+echo(    $gb = [math]::Round($raw / 1GB, 2^)
+echo(    return ('{0} GB from WMI. This field is 32-bit and cannot represent more than 4 GB.' -f $gb^)
+echo(}
+echo(
+echo(function Add-Line {
+echo(    param([Parameter(Mandatory^)][string]$Text^)
+echo(    $script:Report.Add($Text^)
+echo(}
+echo(
+echo(if ($MyInvocation.InvocationName -ne '.'^) {
+echo(    $target = $env:WINDOWSRESCUE_SYSINFO
+echo(    if ([string]::IsNullOrWhiteSpace($target^)^) {
+echo(        Write-Host 'ERROR: WINDOWSRESCUE_SYSINFO is not set.'
+echo(        exit 1
+echo(    }
+echo(    $script:Report = New-Object System.Collections.Generic.List[string]
+echo(    Add-Line '=== System Information Report ==='
+echo(    Add-Line ('Generated: {0}' -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'^)^)
+echo(    Add-Line ''
+echo(
+echo(    $computer = Get-CimInstance -ClassName Win32_ComputerSystem
+echo(    Add-Line '=== Computer System ==='
+echo(    Add-Line ('Manufacturer: {0}' -f $computer.Manufacturer^)
+echo(    Add-Line ('Model: {0}' -f $computer.Model^)
+echo(    Add-Line ('System Name: {0}' -f $computer.Name^)
+echo(    Add-Line ('Domain: {0}' -f $computer.Domain^)
+echo(    Add-Line ('Total Physical Memory (GB^): {0}' -f ([math]::Round($computer.TotalPhysicalMemory / 1GB, 2^)^)^)
+echo(    Add-Line ''
+echo(
+echo(    $os = Get-CimInstance -ClassName Win32_OperatingSystem
+echo(    Add-Line '=== Operating System ==='
+echo(    Add-Line ('OS Name: {0}' -f $os.Caption^)
+echo(    Add-Line ('Version: {0}' -f $os.Version^)
+echo(    Add-Line ('Build Number: {0}' -f $os.BuildNumber^)
+echo(    Add-Line ('Architecture: {0}' -f $os.OSArchitecture^)
+echo(    Add-Line ('Install Date: {0}' -f $os.InstallDate^)
+echo(    Add-Line ('Last Boot Time: {0}' -f $os.LastBootUpTime^)
+echo(    Add-Line ''
+echo(
+echo(    $processors = @(Get-CimInstance -ClassName Win32_Processor^)
+echo(    Add-Line '=== Processor Information ==='
+echo(    foreach ($processor in $processors^) {
+echo(        Add-Line ('CPU: {0}' -f $processor.Name^)
+echo(        Add-Line ('Manufacturer: {0}' -f $processor.Manufacturer^)
+echo(        Add-Line ('Cores: {0}' -f $processor.NumberOfCores^)
+echo(        Add-Line ('Logical processors: {0}' -f $processor.NumberOfLogicalProcessors^)
+echo(        Add-Line ('Max clock (GHz^): {0}' -f ([math]::Round($processor.MaxClockSpeed / 1000, 2^)^)^)
+echo(        Add-Line ('L2 cache (KB^): {0}' -f $processor.L2CacheSize^)
+echo(        Add-Line ('L3 cache (KB^): {0}' -f $processor.L3CacheSize^)
+echo(        Add-Line ''
+echo(    }
+echo(
+echo(    Add-Line '=== Memory Information ==='
+echo(    foreach ($module in @(Get-CimInstance -ClassName Win32_PhysicalMemory^)^) {
+echo(        Add-Line 'Memory module:'
+echo(        Add-Line ('  Manufacturer: {0}' -f $module.Manufacturer^)
+echo(        Add-Line ('  Capacity (GB^): {0}' -f ([math]::Round($module.Capacity / 1GB, 2^)^)^)
+echo(        Add-Line ('  Speed (MHz^): {0}' -f $module.Speed^)
+echo(        Add-Line ('  Memory type: {0}' -f (Get-MemoryTypeName -SmbiosType ([uint16]$module.SMBIOSMemoryType^)^)^)
+echo(        Add-Line ('  Bank: {0}' -f $module.BankLabel^)
+echo(        Add-Line ''
+echo(    }
+echo(
+echo(    $dxPath = Join-Path $env:TEMP ('windowsrescue_dxdiag_{0}.txt' -f [guid]::NewGuid(^).ToString('N'^)^)
+echo(    $dedicated = @(^)
+echo(    try {
+echo(        $dxdiag = Join-Path $env:SystemRoot 'System32\dxdiag.exe'
+echo(        $process = Start-Process -FilePath $dxdiag -ArgumentList @('/t', $dxPath^) -Wait -PassThru -WindowStyle Hidden
+echo(        if ($process.ExitCode -eq 0 -and (Test-Path -LiteralPath $dxPath^)^) {
+echo(            $dedicated = @(Select-String -LiteralPath $dxPath -Pattern 'Dedicated Memory:\s*(\d+^)\s*MB' -AllMatches ^| ForEach-Object { $_.Matches } ^| ForEach-Object { [int]$_.Groups[1].Value }^)
+echo(        }
+echo(    }
+echo(    catch {
+echo(        Add-Line ('dxdiag was not used: {0}' -f $_.Exception.Message^)
+echo(    }
+echo(    finally {
+echo(        if (Test-Path -LiteralPath $dxPath^) {
+echo(            Remove-Item -LiteralPath $dxPath -Force -ErrorAction SilentlyContinue
+echo(        }
+echo(    }
+echo(
+echo(    Add-Line '=== Graphics Information ==='
+echo(    $gpus = @(Get-CimInstance -ClassName Win32_VideoController^)
+echo(    for ($i = 0; $i -lt $gpus.Count; $i++^) {
+echo(        $gpu = $gpus[$i]
+echo(        Add-Line ('Graphics card: {0}' -f $gpu.Name^)
+echo(        Add-Line ('  Driver: {0}' -f $gpu.DriverVersion^)
+echo(        if ($i -lt $dedicated.Count^) {
+echo(            $gb = [math]::Round($dedicated[$i] / 1024, 2^)
+echo(            Add-Line ('  Dedicated memory (GB^): {0} (dxdiag^)' -f $gb^)
+echo(        }
+echo(        else {
+echo(            Add-Line ('  Video memory: {0}' -f (Get-AdapterRamNote -Bytes $gpu.AdapterRAM^)^)
+echo(        }
+echo(        Add-Line ('  Resolution: {0} x {1}' -f $gpu.CurrentHorizontalResolution, $gpu.CurrentVerticalResolution^)
+echo(        Add-Line ('  Refresh (Hz^): {0}' -f $gpu.CurrentRefreshRate^)
+echo(        Add-Line ''
+echo(    }
+echo(
+echo(    $board = Get-CimInstance -ClassName Win32_BaseBoard
+echo(    Add-Line '=== Motherboard ==='
+echo(    Add-Line ('Manufacturer: {0}' -f $board.Manufacturer^)
+echo(    Add-Line ('Product: {0}' -f $board.Product^)
+echo(    Add-Line ('Serial: {0}' -f $board.SerialNumber^)
+echo(    Add-Line ''
+echo(
+echo(    $bios = Get-CimInstance -ClassName Win32_BIOS
+echo(    Add-Line '=== BIOS ==='
+echo(    Add-Line ('Manufacturer: {0}' -f $bios.Manufacturer^)
+echo(    Add-Line ('Version: {0}' -f $bios.SMBIOSBIOSVersion^)
+echo(    Add-Line ('Release date: {0}' -f $bios.ReleaseDate^)
+echo(    Add-Line ''
+echo(
+echo(    Add-Line '=== Storage ==='
+echo(    $physical = @(^)
+echo(    try { $physical = @(Get-PhysicalDisk -ErrorAction Stop^) } catch { Add-Line ('Get-PhysicalDisk failed: {0}' -f $_.Exception.Message^) }
+echo(    foreach ($disk in @(Get-CimInstance -ClassName Win32_DiskDrive^)^) {
+echo(        $match = $physical ^| Where-Object { $_.DeviceId -eq [string]$disk.Index } ^| Select-Object -First 1
+echo(        $bus = if ($match^) { [string]$match.BusType } else { [string]$disk.InterfaceType }
+echo(        $media = if ($match^) { [string]$match.MediaType } else { [string]$disk.MediaType }
+echo(        Add-Line ('Disk: {0}' -f $disk.Model^)
+echo(        Add-Line ('  Size (GB^): {0}' -f ([math]::Round($disk.Size / 1GB, 2^)^)^)
+echo(        Add-Line ('  Bus: {0}' -f $bus^)
+echo(        Add-Line ('  Media: {0}' -f $media^)
+echo(        Add-Line ''
+echo(    }
+echo(
+echo(    Add-Line '=== Network adapters ==='
+echo(    $adapters = @(Get-CimInstance -ClassName Win32_NetworkAdapter ^| Where-Object { $_.PhysicalAdapter -eq $true }^)
+echo(    foreach ($adapter in $adapters^) {
+echo(        Add-Line ('Adapter: {0}' -f $adapter.Name^)
+echo(        Add-Line ('  Manufacturer: {0}' -f $adapter.Manufacturer^)
+echo(        Add-Line ('  MAC: {0}' -f $adapter.MACAddress^)
+echo(        if ($adapter.Speed^) { Add-Line ('  Speed (Mbps^): {0}' -f ([math]::Round($adapter.Speed / 1000000, 0^)^)^) }
+echo(        Add-Line ''
+echo(    }
+echo(
+echo(    $folder = Split-Path -Parent $target
+echo(    if ($folder -and -not (Test-Path -LiteralPath $folder^)^) {
+echo(        New-Item -ItemType Directory -Path $folder -Force ^| Out-Null
+echo(    }
+echo(    [IO.File]::WriteAllLines($target, $script:Report^)
+echo(    Write-Host ('System information written to {0}' -f $target^)
+echo(    exit 0
+echo(}
+) > "%WR_PS1%"
+if not exist "%WR_PS1%" (
+    echo ERROR: Could not write the helper script.
+    endlocal
+    exit /b 1
+)
 endlocal
 exit /b 0
+
+:pause_end
+timeout /t 10 /nobreak >nul 2>&1
+if errorlevel 1 ping -n 11 127.0.0.1 >nul
+exit /b 0
+

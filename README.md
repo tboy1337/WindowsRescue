@@ -1,97 +1,100 @@
-# WindowsRescue 🚀
+# WindowsRescue
 
-![Windows Repair](https://img.shields.io/badge/Platform-Windows-blue?style=flat-square&logo=windows)
-![License](https://img.shields.io/badge/License-MIT-green?style=flat-square)
+![Platform](https://img.shields.io/badge/Platform-Windows-blue?style=flat-square&logo=windows)
+![License](https://img.shields.io/badge/License-CRL-green?style=flat-square)
 ![Version](https://img.shields.io/badge/Version-2.0.0-brightgreen?style=flat-square)
 
-Welcome to **WindowsRescue** – your ultimate toolkit for fixing, optimizing, maintaining, and setting up your Windows 10/11 system like a pro! 🛠️ Whether you're dealing with boot issues, disk errors, need to update everything, set up development environments, or organize your files, these scripts have got you covered.
+WindowsRescue is a set of double-click Windows 10 and Windows 11 repair scripts. Each script is a `.cmd` file. Scripts that need PowerShell write a temporary `.ps1` under `%TEMP%`, run it, and delete it.
 
-No more digging through forums or running manual commands – just fire up these battle-tested CMD and PowerShell scripts and let them do the heavy lifting!
+This is not a non-destructive toolkit. Some scripts reset networking, restore the firewall, rename Windows Update caches, delete temporary files, or restart the computer after a confirmation. Read the list below before you run one.
 
-## Why This Repo? 💡
-Windows can be a beast sometimes – corrupted files, slow performance, network glitches, outdated software, and development environment headaches... you name it. This repo consolidates powerful, automated solutions into one place, from system repairs to development setup to file organization. All scripts are designed to be:
-- **Safe & Non-Destructive**: They prompt for admin rights and back up where needed.
-- **Easy to Use**: Just double-click or run from Command Prompt/PowerShell.
-- **Comprehensive**: Cover everything from system repairs to dev environment setup.
+The license is the Commercial Restricted License in [LICENSE.md](LICENSE.md).
 
-Inspired by real-world troubleshooting and development workflows, these scripts use built-in Windows tools like DISM, SFC, CHKDSK, winget, and more, wrapped in user-friendly batches.
+## Requirements
 
-## Features ✨
-Here's a breakdown of the goodies:
+- Windows 10 or Windows 11
+- Windows PowerShell 5.1, which is included with Windows
+- Administrator approval for the repair scripts that change the system
+- [App Installer](https://apps.microsoft.com/detail/9nblggh4nns1) (`winget`) for `update_windows_programs.cmd`
 
-### Core Repair Tools
-- **repair_boot.cmd**: Fix boot issues and restore your system's startup sequence.
-- **repair_certificates.cmd**: Comprehensive certificate store repair, verification, and cache cleanup using certutil.
-- **repair_windows.cmd**: Run DISM and SFC scans to repair corrupted system files.
-- **repair_drive_quick.cmd / mid.cmd / max.cmd**: Quick, medium, or thorough disk checks and repairs.
-- **repair_wmi.cmd**: Rebuild and repair Windows Management Instrumentation (WMI) repository.
+Run `update_windows_programs.cmd` as the user who owns the packages. An elevated `winget` process does not see per-user packages.
 
-### System Updates & Maintenance
-- **update_windows.ps1**: Comprehensive Windows system updates including OS, drivers, and optional features.
-- **update_windows_programs.cmd**: Update all installed programs using Windows Package Manager (winget).
-- **update_windows_store.ps1**: Update Windows Store apps and reset store cache if needed.
+## How to run a script
 
-### Disk Optimization
-- **optimize_drives.cmd**: Defragment/TRIM and optimize your drives for peak performance.
-- **free_space_quick.cmd / mid.cmd / max.cmd**: Free up disk space by cleaning temp files, logs, and more.
+Right-click a `.cmd` file and choose **Run as administrator** when the script says it needs an administrator. Otherwise double-click it.
 
-### Network & Connectivity Fixes
-- **flush_dns.cmd**: Clear DNS cache to resolve browsing issues.
-- **reset_tcpip.cmd**: Reset TCP/IP stack.
-- **reset_winsock.cmd**: Reset Winsock catalog.
-- **reset_windows_update.cmd**: Fix stuck Windows Update services.
-- **repair_time_service.cmd**: Fix Windows Time Service synchronization issues and repair corrupted time service configuration.
+`Misc\repair_ubuntu.sh` is for Ubuntu and other Debian-family systems, including Ubuntu on WSL. It is not a Windows script.
 
-### Performance Boosters
-- **enable_ultimate_performance.cmd**: Unlock the Ultimate Performance power plan for high-end hardware.
-- **optimize_ntfs.cmd**: Tune NTFS file system settings.
+The checks in `tests\` extract the PowerShell from the `.cmd` files and test the decisions that can be proven without changing this PC. They do not run DISM, chkdsk, Disk Cleanup, the network resets, winget upgrade, or hardening.
 
-### Utility & Organization Tools (in `./Misc/`)
-- **get_system_info.cmd**: Generate a detailed system report.
-- **print_queue_viewer.ps1**: View and manage print queues.
-- **repair_volumes.cmd**: Alternative repair all volumes on your system method.
-- **tts.cmd**: Text-to-Speech utility for fun or accessibility.
+```powershell
+Invoke-Pester -Path .\tests\WindowsRescue.Tests.ps1
+```
 
-### Cross-Platform Tools (in `./Misc/`)
-- **repair_ubuntu.sh**: Comprehensive Ubuntu/Linux system repair and integrity check script.
+## Scripts that restart, reset, or delete
 
-## Getting Started 🚀
-1. **Clone the Repo**:
-   ```
-   git clone https://github.com/tboy1337/WindowsRescue.git
-   cd WindowsRescue
-   ```
+| Script | What it changes |
+| --- | --- |
+| `repair_drive_mid.cmd`, `repair_drive_max.cmd` | May schedule an offline disk repair and restart in 60 seconds after you confirm. `shutdown /a` cancels that restart. |
+| `optimize_ntfs.cmd` | Changes NTFS behavior settings. Restarts in 30 seconds only if you confirm and every change succeeded. |
+| `update_windows.cmd` | Installs Windows updates. Restarts after a 60 second countdown when Windows Update reports a reboot is required. Press C to cancel. `/includedrivers` also installs drivers. |
+| `reset_tcpip.cmd`, `reset_winsock.cmd` | Reset the TCP/IP stack or the Winsock catalog after a confirmation. The reset is used after you restart. The script does not restart for you. |
+| `reset_firewall.cmd` | Restores the default firewall policy and rules after a confirmation, then turns every profile on. Custom rules are removed. |
+| `reset_windows_update.cmd` | Stops the update services, renames `SoftwareDistribution` and `catroot2` to timestamped `.old` folders, and clears BITS jobs. The folders are put back if a required service does not start. |
+| `free_space_quick.cmd` | Runs Disk Cleanup `/verylowdisk` and `/autoclean`. |
+| `free_space_mid.cmd`, `free_space_max.cmd` | Run a saved Disk Cleanup profile. Rollback images, previous versions, and driver packages are not selected. The max script also deletes files inside the current user's Temp folder and `Windows\Temp`. It does not delete those folders or other users' files. |
+| `repair_windows.cmd` | Runs DISM and SFC. Component cleanup removes superseded updates so they cannot be uninstalled. |
+| `optimize_windows.cmd` | Applies performance tweaks and can undo them with `/undo`. Optional switches are `/mouse`, `/cpu`, `/sysmain`, `/tdr`, and `/all`. |
 
-2. **Requirements**:
-   - Windows 10/11 (with admin privileges).
-   - PowerShell 5.1+ (included in Windows).
-   - Windows Package Manager (winget) for program updates.
-   - Optional: Python 3.x for development setup scripts.
-   - Optional: Node.js for development setup scripts.
-   - Optional: WSL/Ubuntu for cross-platform repair tools.
+## Repair
 
-3. **Run a Script**:
-   - Right-click a `.cmd` file and select "Run as administrator".
-   - For `.ps1` files, right click and select "Run with PowerShell".
-   - **Pro Tip**: Always back up important data before running repairs!
+| Script | What it does |
+| --- | --- |
+| `repair_boot.cmd` | Offline boot repair from Windows Recovery, including disk and image repair when you confirm the steps. |
+| `repair_windows.cmd` | Online DISM CheckHealth, ScanHealth, and RestoreHealth when the store is repairable, then SFC. |
+| `repair_drive_quick.cmd` | Online scan of the system volume. It does not restart the computer. |
+| `repair_drive_mid.cmd` | Online scan, then an offline spot fix only when the scan found problems and you confirm. |
+| `repair_drive_max.cmd` | Offline surface repair of the system volume after you confirm. Bad-cluster re-evaluation is a second confirmation. |
+| `repair_wmi.cmd` | Verifies the WMI repository, salvages it if needed, and resets it only if salvage fails. |
+| `repair_certificates.cmd` | Syncs the trust lists from Windows Update and repairs private-key links in the computer Personal store. |
+| `repair_path.cmd` | Removes empty and duplicate PATH entries. Missing folders are kept. Pass `/y` to apply without a prompt. |
+| `repair_user_account_issues.cmd` | Reports disabled accounts and missing profile folders. The only change is starting the User Profile service when it is stopped. |
+| `repair_network_issues.cmd` | Flushes DNS, starts the DNS client if it is stopped, and renews DHCP on connected adapters. It reports a disabled firewall, a proxy, or a failed connectivity check. |
+| `repair_security_issues.cmd` | Turns on firewall profiles that are off, turns Defender real-time monitoring back on when Tamper Protection allows it, and disables the built-in Guest account. |
+| `repair_time_service.cmd` | Menu for resyncing or rebuilding the Windows Time service. On a domain PC, manual NTP peers override the domain time hierarchy. |
+| `Misc\repair_volumes.cmd` | Scans fixed NTFS and ReFS volumes that have a drive letter, then spot-fixes only when the scan found errors. The system volume asks first. |
 
-## Usage Examples 📝
-- **Fix system files**: `repair_windows.cmd`
-- **Repair certificates**: `repair_certificates.cmd`
-- **Optimize disk**: `optimize_drives.cmd`
-- **Update all programs**: `update_windows_programs.cmd`
-- **Full Windows update**: `update_windows.ps1`
-- **Repair time service**: `repair_time_service.cmd`
-- **Repair Ubuntu system** (in WSL): `Misc/repair_ubuntu.sh`
+## Updates and cleanup
 
-For detailed usage, check each script's comments.
+| Script | What it does |
+| --- | --- |
+| `update_windows.cmd` | Installs Windows updates with PSWindowsUpdate. The PowerShell Gallery is trusted only while that module is installed. |
+| `update_windows_store.cmd` | Updates Microsoft Store apps, trying the WinRT installer first and WinGet second. |
+| `update_windows_programs.cmd` | Runs `winget upgrade --all` for the current user and writes a log under `%LOCALAPPDATA%\WindowsRescue`. |
+| `free_space_quick.cmd`, `free_space_mid.cmd`, `free_space_max.cmd` | Disk Cleanup, as described above. |
+| `reset_windows_update.cmd` | Renames the update download folders instead of deleting them. |
 
-## Contributing 🤝
-Love fixing Windows? Fork this repo, add your own scripts, and submit a PR!
+## Network, disks, and performance
 
-## License 📄
-This project is licensed under the CRL License - see [LICENSE.md](./LICENSE.md) for details.
+| Script | What it does |
+| --- | --- |
+| `flush_dns.cmd` | Flushes the DNS resolver cache. |
+| `reset_tcpip.cmd` | Resets TCP/IP after a confirmation. |
+| `reset_winsock.cmd` | Resets Winsock after a confirmation. |
+| `reset_firewall.cmd` | Resets the firewall after a confirmation. |
+| `optimize_drives.cmd` | Runs `defrag /C /O`. Boot optimization runs only when the system disk is a hard disk. |
+| `optimize_ntfs.cmd` | Shows the current NTFS settings and applies the values you enter. Q quits. |
+| `enable_ultimate_performance.cmd` | Activates the Ultimate Performance power plan. It duplicates the hidden plan only when that plan is missing. It disables power saving, which drains a laptop battery. |
+| `optimize_windows.cmd` | Applies the performance tweaks and records an undo baseline. `/dryrun` changes nothing. |
+| `harden_windows.cmd` | Applies the hardening choices in that script. Read it before you run it. |
 
----
+## Misc
 
-*Disclaimer: These scripts are provided as-is. Always run with caution and understand what they do. Not responsible for any system issues.*
+| Script | What it does |
+| --- | --- |
+| `Misc\get_system_info.cmd` | Writes one system report next to the script. Memory type comes from the SMBIOS field. `dxdiag` runs once. |
+| `Misc\WiFiPasswords.cmd` | Prints saved Wi-Fi keys on the console. It does not write them to a file. |
+| `Misc\print_queue_viewer.cmd` | Interactive print-queue menu. |
+| `Misc\tts.cmd` | Speaks the text in the `TTS_MESSAGE` environment variable. |
+| `Misc\enable_long_paths.cmd` | Enables long file paths for the system. |
+| `Misc\repair_ubuntu.sh` | Filesystem and package checks for Ubuntu. |

@@ -1,29 +1,45 @@
 @echo off
-
-cd /d "%SystemDrive%" >nul 2>&1
-if %errorlevel% neq 0 (
-    echo Failed to change to %SystemDrive%.  Error code: %errorlevel%
-)
-
-net session >nul 2>&1
-if %errorlevel% neq 0 (
-    echo This script requires administrator privileges.
-    echo Please right-click and select "Run as administrator".
-    timeout /t 10 /nobreak
+setlocal EnableExtensions DisableDelayedExpansion
+set "NODEFAULTCURRENTDIRECTORYINEXEPATH=1"
+cd /d "%SystemRoot%\System32" >nul 2>&1
+if errorlevel 1 (
+    echo ERROR: Could not change to %SystemRoot%\System32.
     exit /b 1
 )
+fltmc >nul 2>&1
+if not errorlevel 1 goto :admin_ok
+net session >nul 2>&1
+if not errorlevel 1 goto :admin_ok
+echo This script requires administrator privileges.
+echo Right-click it and select "Run as administrator".
+call :pause_end
+exit /b 1
 
-echo Freeing up space on %SystemDrive%...
-cleanmgr /d "%SystemDrive%" /verylowdisk >nul 2>&1
-if %errorlevel% neq 0 (
-    echo Failed to free up space on %SystemDrive%.  Error code: %errorlevel%
+:admin_ok
+set "FAILED=0"
+echo Freeing space on %SystemDrive% with the default Disk Cleanup settings...
+cleanmgr /d %SystemDrive% /verylowdisk
+set "RC=%ERRORLEVEL%"
+if not "%RC%"=="0" (
+    echo ERROR: cleanmgr /verylowdisk failed with exit code %RC%.
+    set "FAILED=1"
 )
-
-echo Deleting old Windows update files on %SystemDrive%...
-cleanmgr /d "%SystemDrive%" /autoclean >nul 2>&1
-if %errorlevel% neq 0 (
-    echo Failed to delete old Windows update files on %SystemDrive%.  Error code: %errorlevel%
+echo Removing files left behind by a Windows upgrade...
+cleanmgr /autoclean
+set "RC=%ERRORLEVEL%"
+if not "%RC%"=="0" (
+    echo ERROR: cleanmgr /autoclean failed with exit code %RC%.
+    set "FAILED=1"
 )
+if "%FAILED%"=="1" (
+    call :pause_end
+    exit /b 1
+)
+echo Disk Cleanup finished.
+call :pause_end
+exit /b 0
 
-timeout /t 10 /nobreak
+:pause_end
+timeout /t 10 /nobreak >nul 2>&1
+if errorlevel 1 ping -n 11 127.0.0.1 >nul
 exit /b 0

@@ -1,90 +1,112 @@
 @echo off
-setlocal
-
-cd /d "%SystemDrive%" >nul 2>&1
-if %errorlevel% neq 0 (
-    echo Failed to change to %SystemDrive%.  Error code: %errorlevel%
-)
-
-net session >nul 2>&1
-if %errorlevel% neq 0 (
-    echo This script requires administrator privileges.
-    echo Please right-click and select "Run as administrator".
-    timeout /t 10 /nobreak
+setlocal EnableExtensions DisableDelayedExpansion
+set "NODEFAULTCURRENTDIRECTORYINEXEPATH=1"
+cd /d "%SystemRoot%\System32" >nul 2>&1
+if errorlevel 1 (
+    echo ERROR: Could not change to %SystemRoot%\System32.
     exit /b 1
 )
+fltmc >nul 2>&1
+if not errorlevel 1 goto :admin_ok
+net session >nul 2>&1
+if not errorlevel 1 goto :admin_ok
+echo This script requires administrator privileges.
+echo Right-click it and select "Run as administrator".
+call :pause_end
+exit /b 1
 
-echo #=======================================================#
-echo #          Optimizing NTFS behavior settings.           #
-echo # These changes require a system reboot to take effect. #
-echo #=======================================================#
+:admin_ok
+set "FAILED=0"
+echo Current NTFS behavior:
+fsutil behavior query memoryusage
+fsutil behavior query mftzone
+fsutil behavior query disable8dot3
 echo.
-
-echo Setting NTFS memory usage:
-echo   0: System default (automatic memory management).
-echo   1: Balanced memory usage (recommended for most systems).
-echo   2: High memory usage (better performance, requires 16GB+ RAM).
+echo Enter Q at any prompt to stop. Settings already written stay written.
+echo.
+echo NTFS memory usage:
+echo   0  system default
+echo   1  balanced
+echo   2  high memory, for a computer with 16 GB of RAM or more
 :mem_prompt
-set /p memchoice=Enter your choice (0-2): 
+set /p memchoice=Enter 0, 1, 2, or Q: 
+if /I "%memchoice%"=="Q" goto :quit
 if not "%memchoice%"=="0" if not "%memchoice%"=="1" if not "%memchoice%"=="2" (
-    echo Invalid choice. Please enter 0, 1, or 2.
-    goto mem_prompt
+    echo Enter 0, 1, 2, or Q.
+    goto :mem_prompt
 )
-fsutil behavior set memoryusage %memchoice% >nul 2>&1
-if %errorlevel% neq 0 (
-    echo Failed to set memory usage. Error code: %errorlevel%
+fsutil behavior set memoryusage %memchoice%
+if errorlevel 1 (
+    echo ERROR: Could not set memory usage.
+    set "FAILED=1"
 )
 
 echo.
-echo Setting MFT Zone size:
-echo   1: ~12.5%% of volume (default, suitable for most users).
-echo   2: ~25%% of volume (good for volumes with moderate file counts).
-echo   3: ~37.5%% of volume (for high file-count scenarios, e.g., servers).
-echo   4: ~50%% of volume (maximum reservation, use only if MFT fragmentation is a severe issue; reduces available space).
+echo MFT zone reservation:
+echo   1  about 12.5 percent
+echo   2  about 25 percent
+echo   3  about 37.5 percent
+echo   4  about 50 percent
 :mft_prompt
-set /p mftchoice=Enter your choice (1-4): 
+set /p mftchoice=Enter 1, 2, 3, 4, or Q: 
+if /I "%mftchoice%"=="Q" goto :quit
 if not "%mftchoice%"=="1" if not "%mftchoice%"=="2" if not "%mftchoice%"=="3" if not "%mftchoice%"=="4" (
-    echo Invalid choice. Please enter 1, 2, 3, or 4.
-    goto mft_prompt
+    echo Enter 1, 2, 3, 4, or Q.
+    goto :mft_prompt
 )
-fsutil behavior set mftzone %mftchoice% >nul 2>&1
-if %errorlevel% neq 0 (
-    echo Failed to set MFT Zone. Error code: %errorlevel%
+fsutil behavior set mftzone %mftchoice%
+if errorlevel 1 (
+    echo ERROR: Could not set the MFT zone.
+    set "FAILED=1"
 )
 
 echo.
-echo Setting 8.3 filename creation:
-echo   0: Enable (default, required for legacy applications).
-echo   1: Disable (recommended for modern systems - improves performance).
+echo Short 8.3 file names:
+echo   0  create them on all volumes
+echo   1  do not create them on any volume
+echo   2  do not create them on the system volume
+echo   3  do not create them except on the system volume
 :dot3_prompt
-set /p dot3choice=Enter your choice (0-1): 
-if not "%dot3choice%"=="0" if not "%dot3choice%"=="1" (
-    echo Invalid choice. Please enter 0 or 1.
-    goto dot3_prompt
+set /p dot3choice=Enter 0, 1, 2, 3, or Q: 
+if /I "%dot3choice%"=="Q" goto :quit
+if not "%dot3choice%"=="0" if not "%dot3choice%"=="1" if not "%dot3choice%"=="2" if not "%dot3choice%"=="3" (
+    echo Enter 0, 1, 2, 3, or Q.
+    goto :dot3_prompt
 )
-fsutil behavior set disable8dot3 %dot3choice% >nul 2>&1
-if %errorlevel% neq 0 (
-    echo Failed to set 8.3 filename creation. Error code: %errorlevel%
+fsutil behavior set disable8dot3 %dot3choice%
+if errorlevel 1 (
+    echo ERROR: Could not set 8.3 name creation.
+    set "FAILED=1"
 )
 
+if "%FAILED%"=="1" (
+    echo One or more NTFS settings were not changed. The computer will not restart.
+    call :pause_end
+    exit /b 1
+)
 echo.
-echo #==================================================================#
-echo #                   NTFS optimization complete!                    #
-echo #==================================================================#
-echo # IMPORTANT: These changes require a system reboot to take effect. #
-echo #           It is recommended to reboot your system now.           #
-echo #==================================================================#
-echo.
-
-set /p rebootchoice=Would you like to reboot now? (Y/N): 
-if /i "%rebootchoice%"=="Y" (
-    echo Rebooting system in 30 seconds...
-    timeout /t 30 /nobreak >nul 2>&1
-    shutdown /r /t 1 >nul 2>&1
-) else (
-    echo Please reboot your system for changes to take effect.
+echo The new NTFS settings are used after a restart.
+choice /C YN /M "Restart in 30 seconds? shutdown /a cancels it"
+if errorlevel 2 (
+    echo Restart skipped. Restart Windows before relying on the new settings.
+    call :pause_end
+    exit /b 0
 )
+shutdown /r /t 30 /c "WindowsRescue is restarting to apply NTFS settings. Run shutdown /a to cancel."
+set "RC=%ERRORLEVEL%"
+if not "%RC%"=="0" (
+    echo ERROR: Could not schedule the restart. Exit code %RC%.
+    call :pause_end
+    exit /b %RC%
+)
+exit /b 0
 
-timeout /t 10 /nobreak
-endlocal
+:quit
+echo Stopped. No restart was scheduled.
+call :pause_end
+exit /b 0
+
+:pause_end
+timeout /t 10 /nobreak >nul 2>&1
+if errorlevel 1 ping -n 11 127.0.0.1 >nul
 exit /b 0

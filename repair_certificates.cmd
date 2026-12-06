@@ -1,229 +1,148 @@
 @echo off
-setlocal
-
-cd /d "%SystemDrive%" >nul 2>&1
-if %errorlevel% neq 0 (
-    echo Failed to change to %SystemDrive%.  Error code: %errorlevel%
-)
-
-net session >nul 2>&1
-if %errorlevel% neq 0 (
-    echo This script requires administrator privileges.
-    echo Please right-click and select "Run as administrator".
-    timeout /t 10 /nobreak
+setlocal EnableExtensions DisableDelayedExpansion
+set "NODEFAULTCURRENTDIRECTORYINEXEPATH=1"
+cd /d "%SystemRoot%\System32" >nul 2>&1
+if errorlevel 1 (
+    echo ERROR: Could not change to %SystemRoot%\System32.
     exit /b 1
 )
 
-echo Detecting available certificate stores...
-echo.
+if defined WINDOWSRESCUE_EXTRACT goto :admin_ok
+fltmc >nul 2>&1
+if not errorlevel 1 goto :admin_ok
+net session >nul 2>&1
+if not errorlevel 1 goto :admin_ok
+echo This script requires administrator privileges.
+echo Right-click it and select "Run as administrator".
+call :pause_end
+exit /b 1
+:admin_ok
 
-set "STORE_MY=0"
-set "STORE_ROOT=0"
-set "STORE_CA=0"
-set "STORE_AUTHROOT=0"
-set "STORE_DISALLOWED=0"
-set "STORE_TRUSTEDPUBLISHER=0"
-set "DETECTION_FAILED=0"
 
-rem Detect available certificate stores by querying each known store
-certutil -store My >nul 2>&1
-if %errorlevel% equ 0 set "STORE_MY=1"
-
-certutil -store Root >nul 2>&1
-if %errorlevel% equ 0 set "STORE_ROOT=1"
-
-certutil -store CA >nul 2>&1
-if %errorlevel% equ 0 set "STORE_CA=1"
-
-certutil -store AuthRoot >nul 2>&1
-if %errorlevel% equ 0 set "STORE_AUTHROOT=1"
-
-certutil -store Disallowed >nul 2>&1
-if %errorlevel% equ 0 set "STORE_DISALLOWED=1"
-
-certutil -store TrustedPublisher >nul 2>&1
-if %errorlevel% equ 0 set "STORE_TRUSTEDPUBLISHER=1"
-
-rem Check if certutil is working at all
-certutil -store >nul 2>&1
-if %errorlevel% neq 0 (
-    echo Warning: Failed to detect certificate stores. Using fallback behavior.
-    set "DETECTION_FAILED=1"
-    set "STORE_MY=1"
-    set "STORE_ROOT=1"
-    set "STORE_CA=1"
-    set "STORE_AUTHROOT=1"
-    set "STORE_DISALLOWED=1"
-    set "STORE_TRUSTEDPUBLISHER=1"
+if defined WINDOWSRESCUE_EXTRACT (
+    set "WR_PS1=%WINDOWSRESCUE_EXTRACT%"
 ) else (
-    echo Detected stores - My:%STORE_MY% Root:%STORE_ROOT% CA:%STORE_CA% AuthRoot:%STORE_AUTHROOT% Disallowed:%STORE_DISALLOWED% TrustedPublisher:%STORE_TRUSTEDPUBLISHER%
+    set "WR_PS1=%TEMP%\windowsrescue_certs_%RANDOM%_%RANDOM%.ps1"
 )
-echo.
+call :write_ps1
+if errorlevel 1 exit /b 1
+if defined WINDOWSRESCUE_EXTRACT exit /b 0
 
-echo Starting certificate repairs...
-echo.
+"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File "%WR_PS1%"
+set "RC=%ERRORLEVEL%"
+del /f /q "%WR_PS1%" >nul 2>&1
+call :pause_end
+exit /b %RC%
 
-echo Flushing certificate and cryptographic caches...
-certutil -flushcache >nul 2>&1
-if %errorlevel% neq 0 (
-    echo Warning: Failed to flush certificate caches.  Error code: %errorlevel%
+:write_ps1
+setlocal DisableDelayedExpansion
+(
+echo(# Refresh the certificate trust lists from Windows Update and repair private-key
+echo(# links in the local computer Personal store. certutil verbs are used with the
+echo(# arguments documented by Microsoft.
+echo($ErrorActionPreference = 'Stop'
+echo(
+echo(function Write-RescueLog {
+echo(    param([string]$Level, [string]$Message^)
+echo(    $line = '{0} [{1}] {2}' -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'^), $Level, $Message
+echo(    Write-Host $line
+echo(    if ($script:RescueLog^) {
+echo(        Add-Content -LiteralPath $script:RescueLog -Value $line -Encoding UTF8
+echo(    }
+echo(}
+echo(
+echo(function Invoke-Certutil {
+echo(    param([Parameter(Mandatory^)][string[]]$Arguments^)
+echo(    $certutil = Join-Path $env:SystemRoot 'System32\certutil.exe'
+echo(    Write-RescueLog -Level 'INFO' -Message (^"certutil {0}^" -f ($Arguments -join ' '^)^)
+echo(    ^& $certutil @Arguments
+echo(    $code = $LASTEXITCODE
+echo(    if ($code -ne 0^) {
+echo(        throw (^"certutil {0} failed with exit code {1}.^" -f ($Arguments -join ' '^), $code^)
+echo(    }
+echo(}
+echo(
+echo($dir = Join-Path $env:SystemRoot 'Logs\WindowsRescue'
+echo(if (-not (Test-Path -LiteralPath $dir^)^) {
+echo(    New-Item -ItemType Directory -Path $dir -Force ^| Out-Null
+echo(}
+echo($script:RescueLog = Join-Path $dir ('certificates_{0}.log' -f (Get-Date -Format 'yyyyMMdd_HHmmss'^)^)
+echo($work = Join-Path $env:TEMP ('windowsrescue_certs_{0}' -f [guid]::NewGuid(^).ToString('N'^)^)
+echo(New-Item -ItemType Directory -Path $work ^| Out-Null
+echo($failed = $false
+echo(try {
+echo(    try {
+echo(        Invoke-Certutil -Arguments @('-syncWithWU', $work^)
+echo(    }
+echo(    catch {
+echo(        $failed = $true
+echo(        Write-RescueLog -Level 'ERROR' -Message $_.Exception.Message
+echo(    }
+echo(    $sst = Join-Path $work 'authroot.sst'
+echo(    try {
+echo(        Invoke-Certutil -Arguments @('-generateSSTFromWU', $sst^)
+echo(    }
+echo(    catch {
+echo(        $failed = $true
+echo(        Write-RescueLog -Level 'ERROR' -Message $_.Exception.Message
+echo(    }
+echo(    foreach ($ctl in @('AuthRootWU', 'DisallowedWU'^)^) {
+echo(        try {
+echo(            Invoke-Certutil -Arguments @('-verifyCTL', $ctl, '-f'^)
+echo(        }
+echo(        catch {
+echo(            $failed = $true
+echo(            Write-RescueLog -Level 'ERROR' -Message $_.Exception.Message
+echo(        }
+echo(    }
+echo(    try {
+echo(        Invoke-Certutil -Arguments @('-urlcache', '*', 'delete'^)
+echo(    }
+echo(    catch {
+echo(        $failed = $true
+echo(        Write-RescueLog -Level 'ERROR' -Message $_.Exception.Message
+echo(    }
+echo(    try {
+echo(        Invoke-Certutil -Arguments @('-PolicyCache', 'delete'^)
+echo(    }
+echo(    catch {
+echo(        $failed = $true
+echo(        Write-RescueLog -Level 'ERROR' -Message $_.Exception.Message
+echo(    }
+echo(    $certificates = @(Get-ChildItem -Path 'Cert:\LocalMachine\My' -ErrorAction SilentlyContinue ^| Where-Object { $_.HasPrivateKey }^)
+echo(    if ($certificates.Count -eq 0^) {
+echo(        Write-RescueLog -Level 'INFO' -Message 'No local-computer Personal certificates have a private key to repair.'
+echo(    }
+echo(    foreach ($certificate in $certificates^) {
+echo(        try {
+echo(            Invoke-Certutil -Arguments @('-repairstore', 'My', $certificate.Thumbprint^)
+echo(        }
+echo(        catch {
+echo(            $failed = $true
+echo(            Write-RescueLog -Level 'ERROR' -Message $_.Exception.Message
+echo(        }
+echo(    }
+echo(}
+echo(finally {
+echo(    if (Test-Path -LiteralPath $work^) {
+echo(        Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
+echo(    }
+echo(}
+echo(Write-RescueLog -Level 'INFO' -Message (^"Log: {0}^" -f $script:RescueLog^)
+echo(if ($failed^) { exit 1 }
+echo(Write-RescueLog -Level 'OK' -Message 'Certificate repair finished.'
+echo(exit 0
+) > "%WR_PS1%"
+if not exist "%WR_PS1%" (
+    echo ERROR: Could not write the helper script.
+    endlocal
+    exit /b 1
 )
-
-echo Synchronizing with Windows Update for certificate updates...
-certutil -syncWithWU >nul 2>&1
-if %errorlevel% neq 0 (
-    echo Warning: Failed to sync with Windows Update.  Error code: %errorlevel%
-)
-
-echo Verifying AuthRoot certificates...
-certutil -verifyCTL AuthRootWU >nul 2>&1
-if %errorlevel% neq 0 (
-    echo Warning: AuthRoot certificate verification issues detected.  Error code: %errorlevel%
-)
-
-echo Verifying Disallowed certificates...
-certutil -verifyCTL DisallowedCertWU >nul 2>&1
-if %errorlevel% neq 0 (
-    echo Warning: Disallowed certificate verification issues detected.  Error code: %errorlevel%
-)
-echo.
-
-echo Repairing certificate stores and key associations...
-echo.
-
-if %STORE_MY%==1 (
-    echo Repairing Local Machine Personal store...
-    certutil -repairstore My >nul 2>&1
-    if %errorlevel% neq 0 (
-        echo Warning: Failed to find/repair Local Machine Personal store.  Error code: %errorlevel%
-    )
-) else (
-    echo Skipping Local Machine Personal store ^(not detected^)
-)
-
-if %STORE_ROOT%==1 (
-    echo Repairing Local Machine Root store...
-    certutil -repairstore Root >nul 2>&1
-    if %errorlevel% neq 0 (
-        echo Warning: Failed to find/repair Local Machine Root store.  Error code: %errorlevel%
-    )
-) else (
-    echo Skipping Local Machine Root store ^(not detected^)
-)
-
-if %STORE_CA%==1 (
-    echo Repairing Local Machine CA store...
-    certutil -repairstore CA >nul 2>&1
-    if %errorlevel% neq 0 (
-        echo Warning: Failed to find/repair Local Machine CA store.  Error code: %errorlevel%
-    )
-) else (
-    echo Skipping Local Machine CA store ^(not detected^)
-)
-
-if %STORE_AUTHROOT%==1 (
-    echo Repairing Local Machine AuthRoot store...
-    certutil -repairstore AuthRoot >nul 2>&1
-    if %errorlevel% neq 0 (
-        echo Warning: Failed to find/repair Local Machine AuthRoot store.  Error code: %errorlevel%
-    )
-) else (
-    echo Skipping Local Machine AuthRoot store ^(not detected^)
-)
-
-if %STORE_DISALLOWED%==1 (
-    echo Repairing Local Machine Disallowed store...
-    certutil -repairstore Disallowed >nul 2>&1
-    if %errorlevel% neq 0 (
-        echo Warning: Failed to find/repair Local Machine Disallowed store.  Error code: %errorlevel%
-    )
-) else (
-    echo Skipping Local Machine Disallowed store ^(not detected^)
-)
-
-if %STORE_TRUSTEDPUBLISHER%==1 (
-    echo Repairing Trust Publishers store...
-    certutil -repairstore TrustedPublisher >nul 2>&1
-    if %errorlevel% neq 0 (
-        echo Warning: Failed to find/repair Trusted Publishers store.  Error code: %errorlevel%
-    )
-) else (
-    echo Skipping Trusted Publishers store ^(not detected^)
-)
-echo.
-
-echo Verifying certificate stores after repair...
-echo.
-
-if %STORE_MY%==1 (
-    echo Verifying Local Machine Personal store...
-    certutil -verifystore My >nul 2>&1
-    if %errorlevel% neq 0 (
-        echo Warning: Failed to find/verify Local Machine Personal store.  Error code: %errorlevel%
-    )
-) else (
-    echo Skipping Local Machine Personal store verification ^(not detected^)
-)
-
-if %STORE_ROOT%==1 (
-    echo Verifying Local Machine Root store...
-    certutil -verifystore Root >nul 2>&1
-    if %errorlevel% neq 0 (
-        echo Warning: Failed to find/verify Local Machine Root store.  Error code: %errorlevel%
-    )
-) else (
-    echo Skipping Local Machine Root store verification ^(not detected^)
-)
-
-if %STORE_CA%==1 (
-    echo Verifying Local Machine CA store...
-    certutil -verifystore CA >nul 2>&1
-    if %errorlevel% neq 0 (
-        echo Warning: Failed to find/verify Local Machine CA store.  Error code: %errorlevel%
-    )
-) else (
-    echo Skipping Local Machine CA store verification ^(not detected^)
-)
-
-if %STORE_TRUSTEDPUBLISHER%==1 (
-    echo Verifying Trust Publishers store...
-    certutil -verifystore TrustedPublisher >nul 2>&1
-    if %errorlevel% neq 0 (
-        echo Warning: Failed to find/verify Trusted Publishers store.  Error code: %errorlevel%
-    )
-) else (
-    echo Skipping Trusted Publishers store verification ^(not detected^)
-)
-
-echo Regenerating certificate trust lists...
-certutil -generateSSTFromWU >nul 2>&1
-if %errorlevel% neq 0 (
-    echo Warning: Failed to regenerate certificate trust lists.  Error code: %errorlevel%
-)
-
-echo Clearing certificate-related URL cache...
-certutil -URLCache * delete >nul 2>&1
-if %errorlevel% neq 0 (
-    echo Warning: Failed to clear URL cache.  Error code: %errorlevel%
-)
-
-echo Clearing policy cache...
-certutil -PolicyCache * delete >nul 2>&1
-if %errorlevel% neq 0 (
-    echo Warning: Failed to clear policy cache.  Error code: %errorlevel%
-)
-
-echo Final cache flush...
-certutil -flushcache >nul 2>&1
-if %errorlevel% neq 0 (
-    echo Warning: Failed final cache flush.  Error code: %errorlevel%
-)
-echo.
-
-echo Certificate repair operations completed.
-echo It is recommended to restart your computer to ensure all changes take effect.
-echo.
-
-timeout /t 10 /nobreak
 endlocal
 exit /b 0
+
+:pause_end
+timeout /t 10 /nobreak >nul 2>&1
+if errorlevel 1 ping -n 11 127.0.0.1 >nul
+exit /b 0
+

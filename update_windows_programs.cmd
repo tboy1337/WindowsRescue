@@ -1,40 +1,55 @@
 @echo off
-
-cd /d "%SystemDrive%" >nul 2>&1
-if %errorlevel% neq 0 (
-    echo Failed to change to %SystemDrive%.  Error code: %errorlevel%
-)
-
+setlocal EnableExtensions DisableDelayedExpansion
+set "NODEFAULTCURRENTDIRECTORYINEXEPATH=1"
+echo Run this as your own user account, not as administrator.
+echo An elevated winget process does not see packages installed for your user.
+fltmc >nul 2>&1
+if not errorlevel 1 goto :is_admin
 net session >nul 2>&1
-if %errorlevel% equ 0 (
-    echo This script is intended to be run as a user. Please run without administrator privileges.
-    timeout /t 10 /nobreak
-    exit /b 1
-)
+if not errorlevel 1 goto :is_admin
+goto :not_admin
 
+:is_admin
+echo This script must be run as the user who owns the packages.
+call :pause_end
+exit /b 1
+
+:not_admin
 winget --version >nul 2>&1
-if %errorlevel% neq 0 (
-    echo ERROR: winget is not in PATH or not installed on this system.
-    echo Please install Windows App Installer from the Microsoft Store.
-    timeout /t 10 /nobreak
+if errorlevel 1 (
+    echo ERROR: winget is not installed or is not on PATH.
+    echo Install App Installer from the Microsoft Store.
+    call :pause_end
     exit /b 1
 )
-
-echo Updating all programs via winget...
-echo It might take a long time and there might be many UAC prompts...
-winget upgrade --all --accept-package-agreements --accept-source-agreements --silent >nul 2>&1
-set "WINGET_EXIT=%errorlevel%"
-if %WINGET_EXIT% equ 0 (
+set "LOGDIR=%LOCALAPPDATA%\WindowsRescue"
+if not exist "%LOGDIR%\" md "%LOGDIR%" >nul 2>&1
+set "STAMP=%RANDOM%%RANDOM%"
+for /f "usebackq delims=" %%T in (`"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -Command "Get-Date -Format yyyyMMdd_HHmmss"`) do set "STAMP=%%T"
+set "WINGET_LOG=%LOGDIR%\winget_%STAMP%.log"
+echo Updating programs with winget. Output is also written to:
+echo %WINGET_LOG%
+"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -Command "& winget.exe upgrade --all --accept-package-agreements --accept-source-agreements --disable-interactivity *>&1 | Tee-Object -FilePath $env:WINGET_LOG | Out-Host; exit $LASTEXITCODE"
+set "WINGET_EXIT=%ERRORLEVEL%"
+if "%WINGET_EXIT%"=="0" (
     echo All updates completed successfully.
-) else if %WINGET_EXIT% equ -1978335189 (
-    echo No updates were available.
-) else if %WINGET_EXIT% equ 2316135511 (
-    echo No updates were available.
-) else (
-    echo Update process completed with some issues.  Error code: %WINGET_EXIT%
-    timeout /t 10 /nobreak
-    exit /b 1
+    call :pause_end
+    exit /b 0
 )
+if "%WINGET_EXIT%"=="-1978335189" goto :none
+if "%WINGET_EXIT%"=="2316632107" goto :none
+echo Update process completed with some issues. Error code %WINGET_EXIT%.
+echo Log: %WINGET_LOG%
+call :pause_end
+exit /b 1
 
-timeout /t 10 /nobreak
+:none
+echo No applicable updates were available.
+echo Log: %WINGET_LOG%
+call :pause_end
+exit /b 0
+
+:pause_end
+timeout /t 10 /nobreak >nul 2>&1
+if errorlevel 1 ping -n 11 127.0.0.1 >nul
 exit /b 0

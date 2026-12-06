@@ -1,25 +1,41 @@
 @echo off
-
-cd /d "%SystemDrive%" >nul 2>&1
-if %errorlevel% neq 0 (
-    echo Failed to change to %SystemDrive%.  Error code: %errorlevel%
+setlocal EnableExtensions DisableDelayedExpansion
+set "NODEFAULTCURRENTDIRECTORYINEXEPATH=1"
+cd /d "%SystemRoot%\System32" >nul 2>&1
+if errorlevel 1 (
+    echo ERROR: Could not change to %SystemRoot%\System32.
+    exit /b 1
 )
-
+fltmc >nul 2>&1
+if not errorlevel 1 goto :admin_ok
 net session >nul 2>&1
-if %errorlevel% neq 0 (
-    echo This script requires administrator privileges.
-    echo Please right-click and select "Run as administrator".
-    timeout /t 10 /nobreak
-    exit /b 1
-)
+if not errorlevel 1 goto :admin_ok
+echo This script requires administrator privileges.
+echo Right-click it and select "Run as administrator".
+call :pause_end
+exit /b 1
 
-echo Resetting TCP/IP stack...
-netsh int ip reset >nul 2>&1
-if %errorlevel% neq 0 (
-    echo Failed to reset TCP/IP stack.  Error code: %errorlevel%
-    timeout /t 10 /nobreak
-    exit /b 1
+:admin_ok
+echo This resets the TCP/IP stack. Windows must be restarted before the reset is used.
+choice /C YN /M "Reset TCP/IP now"
+if errorlevel 2 (
+    echo Reset cancelled.
+    call :pause_end
+    exit /b 0
 )
+netsh int ip reset
+set "RC=%ERRORLEVEL%"
+echo.
+echo The TCP/IP reset takes effect after you restart Windows.
+if not "%RC%"=="0" (
+    echo ERROR: netsh int ip reset failed with exit code %RC%.
+    call :pause_end
+    exit /b %RC%
+)
+call :pause_end
+exit /b 0
 
-timeout /t 10 /nobreak
+:pause_end
+timeout /t 10 /nobreak >nul 2>&1
+if errorlevel 1 ping -n 11 127.0.0.1 >nul
 exit /b 0

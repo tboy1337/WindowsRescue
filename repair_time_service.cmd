@@ -1,19 +1,21 @@
 @echo off
-setlocal EnableDelayedExpansion
-
-cd /d "%SystemDrive%" >nul 2>&1
-if %errorlevel% neq 0 (
-    echo Failed to change to %SystemDrive%.  Error code: %errorlevel%
-)
-
-net session >nul 2>&1
-if %errorlevel% neq 0 (
-    echo This script requires administrator privileges.
-    echo Please right-click and select "Run as administrator".
-    timeout /t 10 /nobreak
+setlocal EnableExtensions DisableDelayedExpansion
+set "NODEFAULTCURRENTDIRECTORYINEXEPATH=1"
+cd /d "%SystemRoot%\System32" >nul 2>&1
+if errorlevel 1 (
+    echo ERROR: Could not change to %SystemRoot%\System32.
     exit /b 1
 )
+fltmc >nul 2>&1
+if not errorlevel 1 goto :admin_ok
+net session >nul 2>&1
+if not errorlevel 1 goto :admin_ok
+echo This script requires administrator privileges.
+echo Right-click it and select "Run as administrator".
+call :pause_end
+exit /b 1
 
+:admin_ok
 :MAIN_MENU
 cls
 echo ===============================================================
@@ -28,168 +30,145 @@ echo 3. Complete Time Service Repair (Stop/Restart/Configure)
 echo 4. Configure Reliable Time Servers (pool.ntp.org)
 echo 0. Exit
 echo.
-set /p choice="Select an option (0-4): "
+set /p choice=Select an option (0-4): 
 
-if "%choice%"=="0" goto EXIT
-if "%choice%"=="1" goto QUICK_SYNC
-if "%choice%"=="2" goto FORCE_SYNC
-if "%choice%"=="3" goto FIX_SERVICE
-if "%choice%"=="4" goto CONFIGURE_RELIABLE
+if "%choice%"=="0" goto :EXIT
+if "%choice%"=="1" goto :QUICK_SYNC
+if "%choice%"=="2" goto :FORCE_SYNC
+if "%choice%"=="3" goto :FIX_SERVICE
+if "%choice%"=="4" goto :CONFIGURE_RELIABLE
 
 echo Invalid selection. Please try again.
 timeout /t 2 /nobreak >nul 2>&1
-goto MAIN_MENU
+goto :MAIN_MENU
 
 :QUICK_SYNC
-echo ===============================================================
-echo                    Quick Time Synchronization
-echo ===============================================================
-echo.
 echo Performing quick time synchronization...
 w32tm /resync /nowait
-if %errorlevel% equ 0 (
-    echo SUCCESS: Time synchronization initiated.
+if errorlevel 1 (
+    echo ERROR: Failed to initiate time synchronization. Error code %ERRORLEVEL%.
 ) else (
-    echo ERROR: Failed to initiate time synchronization. Error code: %errorlevel%
+    echo SUCCESS: Time synchronization initiated.
 )
-echo.
 echo Current time after sync: %time%
-echo.
-timeout /t 5 /nobreak
-goto MAIN_MENU
+timeout /t 5 /nobreak >nul 2>&1
+goto :MAIN_MENU
 
 :FORCE_SYNC
-echo ===============================================================
-echo              Force Resync with Network Rediscovery
-echo ===============================================================
-echo.
 echo Performing forced time synchronization with network rediscovery...
-echo This may take a few moments...
 w32tm /resync /rediscover
-if %errorlevel% equ 0 (
-    echo SUCCESS: Forced time synchronization with rediscovery completed.
+if errorlevel 1 (
+    echo ERROR: Failed to complete forced synchronization. Error code %ERRORLEVEL%.
 ) else (
-    echo ERROR: Failed to complete forced synchronization. Error code: %errorlevel%
+    echo SUCCESS: Forced time synchronization with rediscovery completed.
 )
-echo.
 echo Current time after sync: %time%
-echo.
-timeout /t 5 /nobreak
-goto MAIN_MENU
+timeout /t 5 /nobreak >nul 2>&1
+goto :MAIN_MENU
 
 :FIX_SERVICE
-echo ===============================================================
-echo               Complete Time Service Repair
-echo ===============================================================
-echo.
-echo This will completely rebuild and repair the Windows Time Service:
-echo - Stop and restart the time service
-echo - Reset service registry configuration to Windows defaults
-echo - Force time synchronization
-echo.
-set /p confirm="Are you sure you want to continue? (Y/N): "
-if /i not "%confirm%"=="Y" goto MAIN_MENU
-
-echo.
-echo Step 1: Stopping Windows Time service...
+echo This rebuilds the Windows Time service registration and starts it again.
+set /p confirm=Are you sure you want to continue? (Y/N): 
+if /I not "%confirm%"=="Y" goto :MAIN_MENU
+echo Stopping Windows Time...
 net stop w32time
-if %errorlevel% neq 0 (
-    echo WARNING: Failed to stop Windows Time service. Error code: %errorlevel%
-)
-
-echo Step 2: Unregistering time service (clearing registry)...
+set "RC=%ERRORLEVEL%"
+if not "%RC%"=="0" if not "%RC%"=="2" echo WARNING: Could not stop Windows Time. Exit code %RC%.
+echo Unregistering Windows Time...
 w32tm /unregister
-if %errorlevel% neq 0 (
-    echo ERROR: Failed to unregister time service. Error code: %errorlevel%
-    echo Repair cannot continue.
-    timeout /t 5 /nobreak
-    goto MAIN_MENU
+set "RC=%ERRORLEVEL%"
+if not "%RC%"=="0" (
+    echo ERROR: Could not unregister Windows Time. Exit code %RC%.
+    net start w32time >nul 2>&1
+    timeout /t 5 /nobreak >nul 2>&1
+    goto :MAIN_MENU
 )
-
-timeout /t 2 /nobreak >nul 2>&1
-
-echo Step 3: Re-registering time service (rebuilding registry)...
+echo Registering Windows Time...
 w32tm /register
-if %errorlevel% neq 0 (
-    echo ERROR: Failed to register time service. Error code: %errorlevel%
-    echo Repair cannot continue.
-    timeout /t 5 /nobreak
-    goto MAIN_MENU
+set "RC=%ERRORLEVEL%"
+if "%RC%"=="0" goto :time_registered
+echo Register failed with exit code %RC%. Trying once more.
+w32tm /register
+set "RC=%ERRORLEVEL%"
+if "%RC%"=="0" goto :time_registered
+if not "%RC%"=="0" (
+    echo ERROR: Windows Time is unregistered and could not be registered again. Exit code %RC%.
+    echo Run this repair again. Do not leave the computer without the time service.
+    timeout /t 5 /nobreak >nul 2>&1
+    goto :MAIN_MENU
 )
-
-echo Step 4: Starting Windows Time service...
+:time_registered
+echo Starting Windows Time...
 net start w32time
-if %errorlevel% neq 0 (
-    echo ERROR: Failed to start Windows Time service. Error code: %errorlevel%
-    echo Repair cannot continue.
-    timeout /t 5 /nobreak
-    goto MAIN_MENU
+set "RC=%ERRORLEVEL%"
+if not "%RC%"=="0" if not "%RC%"=="2" (
+    echo ERROR: Could not start Windows Time. Exit code %RC%.
+    timeout /t 5 /nobreak >nul 2>&1
+    goto :MAIN_MENU
 )
-
-echo Step 5: Forcing time synchronization with default configuration...
 w32tm /resync /rediscover
-if %errorlevel% equ 0 (
-    echo SUCCESS: Time synchronization completed successfully.
+if errorlevel 1 (
+    echo WARNING: The service was rebuilt, but synchronization failed. Error code %ERRORLEVEL%.
 ) else (
-    echo WARNING: Time synchronization failed. Error code: %errorlevel%
-    echo However, the service has been repaired and reset to defaults.
+    echo SUCCESS: Time service rebuilt and synchronized.
 )
-
-echo Time service has been completely rebuilt and reset to Windows defaults.
-echo Current time: %time%
-echo.
-timeout /t 5 /nobreak
-goto MAIN_MENU
+timeout /t 5 /nobreak >nul 2>&1
+goto :MAIN_MENU
 
 :CONFIGURE_RELIABLE
-echo ===============================================================
-echo            Configure Reliable Time Servers
-echo ===============================================================
-echo.
-echo Configuring reliable time servers from pool.ntp.org...
-
-echo Stopping Windows Time service...
-net stop w32time >nul 2>&1
-if %errorlevel% neq 0 (
-    echo WARNING: Failed to stop Windows Time service. Error code: %errorlevel%
+echo Manual NTP peers replace the time source this computer is using now.
+"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -Command "if ((Get-CimInstance -ClassName Win32_ComputerSystem).PartOfDomain) { exit 2 } else { exit 0 }"
+if errorlevel 2 (
+    echo WARNING: This computer is joined to a domain. Manual NTP peers override the domain time hierarchy.
+    choice /C YN /M "Continue with pool.ntp.org"
+    if errorlevel 2 goto :MAIN_MENU
 )
-
-echo Configuring reliable time server pool...
+echo Making sure Windows Time is running before the configuration is applied...
+sc query w32time | findstr /I /C:"RUNNING" >nul
+if not errorlevel 1 goto :time_running
+net start w32time
+set "RC=%ERRORLEVEL%"
+if "%RC%"=="0" goto :time_running
+if "%RC%"=="2" goto :time_running
+echo ERROR: Could not start Windows Time, so the peer list was not changed. Exit code %RC%.
+timeout /t 5 /nobreak >nul 2>&1
+goto :MAIN_MENU
+:time_running
+echo Configuring pool.ntp.org...
 w32tm /config /manualpeerlist:"0.pool.ntp.org,1.pool.ntp.org,2.pool.ntp.org,3.pool.ntp.org" /syncfromflags:manual /reliable:NO /update
-if %errorlevel% neq 0 (
-    echo ERROR: Failed to configure time servers. Error code: %errorlevel%
-    echo Configuration cannot continue.
-    timeout /t 5 /nobreak
-    goto MAIN_MENU
+set "RC=%ERRORLEVEL%"
+if not "%RC%"=="0" (
+    echo ERROR: Could not configure the time servers. Exit code %RC%.
+    echo The service was left running.
+    timeout /t 5 /nobreak >nul 2>&1
+    goto :MAIN_MENU
 )
-
-echo Starting Windows Time service...
-net start w32time >nul 2>&1
-if %errorlevel% neq 0 (
-    echo ERROR: Failed to start Windows Time service. Error code: %errorlevel%
-    echo Configuration cannot continue.
-    timeout /t 5 /nobreak
-    goto MAIN_MENU
+echo Restarting Windows Time so the new peers are loaded...
+net stop w32time
+set "RC=%ERRORLEVEL%"
+if not "%RC%"=="0" if not "%RC%"=="2" echo WARNING: Could not stop Windows Time. Exit code %RC%.
+net start w32time
+set "RC=%ERRORLEVEL%"
+if not "%RC%"=="0" if not "%RC%"=="2" (
+    echo ERROR: Could not start Windows Time after configuring it. Exit code %RC%.
+    timeout /t 5 /nobreak >nul 2>&1
+    goto :MAIN_MENU
 )
-
-echo Forcing immediate synchronization...
 w32tm /resync /rediscover
-if %errorlevel% equ 0 (
-    echo SUCCESS: Time synchronization completed successfully.
+if errorlevel 1 (
+    echo WARNING: The peers were saved, but synchronization failed. Error code %ERRORLEVEL%.
 ) else (
-    echo WARNING: Time synchronization failed. Error code: %errorlevel%
-    echo However, reliable time servers have been configured.
+    echo SUCCESS: Time servers configured and synchronized.
 )
-
-echo Reliable time servers configured: 0-3.pool.ntp.org
-echo Current time: %time%
-echo.
-timeout /t 5 /nobreak
-goto MAIN_MENU
+timeout /t 5 /nobreak >nul 2>&1
+goto :MAIN_MENU
 
 :EXIT
-echo.
-echo Thank you for using Windows Time Service Repair script.
-echo.
-timeout /t 5 /nobreak
+echo Thank you for using Windows Time Service Repair.
+call :pause_end
+exit /b 0
+
+:pause_end
+timeout /t 10 /nobreak >nul 2>&1
+if errorlevel 1 ping -n 11 127.0.0.1 >nul
 exit /b 0

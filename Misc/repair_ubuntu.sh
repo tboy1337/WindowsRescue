@@ -57,7 +57,9 @@ print_error() {
 # Cleanup function to remove temporary files
 cleanup() {
     local exit_code=$?
-    
+    # Drop the EXIT trap before leaving so this function does not call itself.
+    trap - EXIT
+
     # Remove all tracked temporary files
     for temp_file in "${TEMP_FILES[@]}"; do
         if [[ -f "$temp_file" ]]; then
@@ -453,7 +455,7 @@ check_system_logs() {
     # Check for recent critical errors in systemd journal
     local critical_errors=0
     if command -v journalctl &> /dev/null; then
-        critical_errors=$(journalctl --since="24 hours ago" --priority=crit --no-pager -q 2>/dev/null | wc -l)
+        critical_errors=$(journalctl --since="24 hours ago" --priority=crit --no-pager -q 2>/dev/null | wc -l || true)
     fi
     
     if [[ $critical_errors -gt 0 ]]; then

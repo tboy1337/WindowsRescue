@@ -1,78 +1,124 @@
 @echo off
-setlocal enabledelayedexpansion
-
-cd /d "%SystemDrive%" >nul 2>&1
-if %errorlevel% neq 0 (
-    echo Failed to change to %SystemDrive%.  Error code: %errorlevel%
-)
-
-net session >nul 2>&1
-if %errorlevel% neq 0 (
-    echo This script requires administrator privileges.
-    echo Please right-click and select "Run as administrator".
-    timeout /t 10 /nobreak
+setlocal EnableExtensions DisableDelayedExpansion
+set "NODEFAULTCURRENTDIRECTORYINEXEPATH=1"
+cd /d "%SystemRoot%\System32" >nul 2>&1
+if errorlevel 1 (
+    echo ERROR: Could not change to %SystemRoot%\System32.
     exit /b 1
 )
 
-echo Analyzing all applicable drives...
-defrag /C /A /H >nul 2>&1
-if %errorlevel% neq 0 (
-    echo Failed to analyze all applicable drives.  Error code: %errorlevel%
-)
+if defined WINDOWSRESCUE_EXTRACT goto :admin_ok
+fltmc >nul 2>&1
+if not errorlevel 1 goto :admin_ok
+net session >nul 2>&1
+if not errorlevel 1 goto :admin_ok
+echo This script requires administrator privileges.
+echo Right-click it and select "Run as administrator".
+call :pause_end
+exit /b 1
+:admin_ok
 
-echo Checking if %SystemDrive% is an SSD...
-set "IsSSD=false"
-set "PhysicalDiskNum="
 
-REM Find which physical disk contains the C: drive using PowerShell
-for /f %%i in ('powershell -command "Get-Partition -DriveLetter '%SystemDrive:~0,1%' | Select-Object -ExpandProperty DiskNumber" 2^>nul') do (
-    set "PhysicalDiskNum=%%i"
-)
-
-if "!PhysicalDiskNum!"=="" (
-    echo WARNING: Could not determine physical disk type for %SystemDrive% - assuming SSD for safety
-    set "IsSSD=true"
+if defined WINDOWSRESCUE_EXTRACT (
+    set "WR_PS1=%WINDOWSRESCUE_EXTRACT%"
 ) else (
-    REM Check if this physical disk is an SSD
-    for /f %%i in ('powershell -command "Get-PhysicalDisk | Where-Object {$_.DeviceID -eq !PhysicalDiskNum!} | Select-Object -ExpandProperty MediaType" 2^>nul') do (
-        if /i "%%i"=="SSD" set "IsSSD=true"
-    )
+    set "WR_PS1=%TEMP%\windowsrescue_drives_%RANDOM%_%RANDOM%.ps1"
 )
+call :write_ps1
+if errorlevel 1 exit /b 1
+if defined WINDOWSRESCUE_EXTRACT exit /b 0
 
-if "!IsSSD!"=="true" (
-    echo %SystemDrive% is a SSD - skipping boot optimization...
-) else (
-    echo %SystemDrive% is a HDD - performing boot optimization...
-    defrag "%SystemDrive%" /B /H >nul 2>&1
-    if %errorlevel% neq 0 (
-        echo Failed to perform boot optimization on %SystemDrive%.  Error code: %errorlevel%
-    )
+"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File "%WR_PS1%"
+set "RC=%ERRORLEVEL%"
+del /f /q "%WR_PS1%" >nul 2>&1
+call :pause_end
+exit /b %RC%
+
+:write_ps1
+setlocal DisableDelayedExpansion
+(
+echo(# Optimize every drive the way Windows Optimize Drives does. Boot optimization
+echo(# runs only when the system disk is a hard disk.
+echo($ErrorActionPreference = 'Stop'
+echo(
+echo(function Write-RescueLog {
+echo(    param([string]$Level, [string]$Message^)
+echo(    $line = '{0} [{1}] {2}' -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'^), $Level, $Message
+echo(    Write-Host $line
+echo(    if ($script:RescueLog^) {
+echo(        Add-Content -LiteralPath $script:RescueLog -Value $line -Encoding UTF8
+echo(    }
+echo(}
+echo(
+echo(function Get-SystemMediaType {
+echo(    $letter = $env:SystemDrive.TrimEnd(':'^)
+echo(    $physical = @(Get-Partition -DriveLetter $letter -ErrorAction Stop ^| Get-Disk -ErrorAction Stop ^| Get-PhysicalDisk -ErrorAction Stop^)
+echo(    if ($physical.Count -eq 0^) {
+echo(        return 'Unknown'
+echo(    }
+echo(    return [string]$physical[0].MediaType
+echo(}
+echo(
+echo(function Invoke-Defrag {
+echo(    param([Parameter(Mandatory^)][string[]]$Arguments^)
+echo(    $defrag = Join-Path $env:SystemRoot 'System32\defrag.exe'
+echo(    Write-RescueLog -Level 'INFO' -Message (^"defrag {0}^" -f ($Arguments -join ' '^)^)
+echo(    $process = Start-Process -FilePath $defrag -ArgumentList $Arguments -Wait -PassThru -NoNewWindow
+echo(    return [int]$process.ExitCode
+echo(}
+echo(
+echo($dir = Join-Path $env:SystemRoot 'Logs\WindowsRescue'
+echo(if (-not (Test-Path -LiteralPath $dir^)^) {
+echo(    New-Item -ItemType Directory -Path $dir -Force ^| Out-Null
+echo(}
+echo($script:RescueLog = Join-Path $dir ('optimize_drives_{0}.log' -f (Get-Date -Format 'yyyyMMdd_HHmmss'^)^)
+echo($failed = $false
+echo(try {
+echo(    $media = Get-SystemMediaType
+echo(}
+echo(catch {
+echo(    $media = 'Unknown'
+echo(    Write-RescueLog -Level 'WARN' -Message (^"Could not read the system disk media type: {0}^" -f $_.Exception.Message^)
+echo(}
+echo(Write-RescueLog -Level 'INFO' -Message ^"System drive media type: $media^"
+echo(
+echo($optimize = Invoke-Defrag -Arguments @('/C', '/O', '/H'^)
+echo(if ($optimize -eq 0^) {
+echo(    Write-RescueLog -Level 'OK' -Message 'Drive optimization finished.'
+echo(}
+echo(else {
+echo(    $failed = $true
+echo(    Write-RescueLog -Level 'ERROR' -Message ^"defrag /C /O failed with exit code $optimize.^"
+echo(}
+echo(
+echo(if ($media -eq 'HDD'^) {
+echo(    $boot = Invoke-Defrag -Arguments @($env:SystemDrive, '/B', '/H'^)
+echo(    if ($boot -eq 0^) {
+echo(        Write-RescueLog -Level 'OK' -Message 'Boot optimization finished.'
+echo(    }
+echo(    else {
+echo(        $failed = $true
+echo(        Write-RescueLog -Level 'ERROR' -Message ^"Boot optimization failed with exit code $boot.^"
+echo(    }
+echo(}
+echo(else {
+echo(    Write-RescueLog -Level 'INFO' -Message 'Boot optimization was skipped because the system disk is not a confirmed hard disk.'
+echo(}
+echo(
+echo(Write-RescueLog -Level 'INFO' -Message (^"Log: {0}^" -f $script:RescueLog^)
+echo(if ($failed^) { exit 1 }
+echo(exit 0
+) > "%WR_PS1%"
+if not exist "%WR_PS1%" (
+    echo ERROR: Could not write the helper script.
+    endlocal
+    exit /b 1
 )
-
-echo Optimizing the storage tiers on all applicable drives...
-defrag /C /G /I 300 /H >nul 2>&1
-if %errorlevel% neq 0 (
-    echo Failed to optimize the storage tiers on all applicable drives.  Error code: %errorlevel%
-)
-
-echo Performing slab consolidation on all applicable drives...
-defrag /C /K /H >nul 2>&1
-if %errorlevel% neq 0 (
-    echo Failed to perform slab consolidation on all applicable drives.  Error code: %errorlevel%
-)
-
-echo Optimizing all applicable drives (might take a long time)...
-defrag /C /O /H >nul 2>&1
-if %errorlevel% neq 0 (
-    echo Failed to optimize all applicable drives.  Error code: %errorlevel%
-)
-
-echo Performing free space consolidation on all applicable drives...
-defrag /C /X /H >nul 2>&1
-if %errorlevel% neq 0 (
-    echo Failed to perform free space consolidation on all applicable drives.  Error code: %errorlevel%
-)
-
-timeout /t 10 /nobreak
 endlocal
 exit /b 0
+
+:pause_end
+timeout /t 10 /nobreak >nul 2>&1
+if errorlevel 1 ping -n 11 127.0.0.1 >nul
+exit /b 0
+
