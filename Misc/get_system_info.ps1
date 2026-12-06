@@ -28,15 +28,14 @@ function Get-AdapterRamNote {
 }
 
 function Add-Line {
-    param([Parameter(Mandatory)][string]$Text)
+    param([Parameter(Mandatory)][AllowEmptyString()][string]$Text)
     $script:Report.Add($Text)
 }
 
-if ($MyInvocation.InvocationName -ne '.') {
-    $target = $env:WINDOWSRESCUE_SYSINFO
+function Write-SystemReport {
+    param([string]$Target)
     if ([string]::IsNullOrWhiteSpace($target)) {
-        Write-Host 'ERROR: WINDOWSRESCUE_SYSINFO is not set.'
-        exit 1
+        throw 'WINDOWSRESCUE_SYSINFO is not set.'
     }
     $script:Report = New-Object System.Collections.Generic.List[string]
     Add-Line '=== System Information Report ==='
@@ -47,8 +46,6 @@ if ($MyInvocation.InvocationName -ne '.') {
     Add-Line '=== Computer System ==='
     Add-Line ('Manufacturer: {0}' -f $computer.Manufacturer)
     Add-Line ('Model: {0}' -f $computer.Model)
-    Add-Line ('System Name: {0}' -f $computer.Name)
-    Add-Line ('Domain: {0}' -f $computer.Domain)
     Add-Line ('Total Physical Memory (GB): {0}' -f ([math]::Round($computer.TotalPhysicalMemory / 1GB, 2)))
     Add-Line ''
 
@@ -90,7 +87,7 @@ if ($MyInvocation.InvocationName -ne '.') {
     $dedicated = @()
     try {
         $dxdiag = Join-Path $env:SystemRoot 'System32\dxdiag.exe'
-        $process = Start-Process -FilePath $dxdiag -ArgumentList @('/t', $dxPath) -Wait -PassThru -WindowStyle Hidden
+        $process = Start-Process -FilePath $dxdiag -ArgumentList ('/t "{0}"' -f $dxPath) -Wait -PassThru -WindowStyle Hidden
         if ($process.ExitCode -eq 0 -and (Test-Path -LiteralPath $dxPath)) {
             $dedicated = @(Select-String -LiteralPath $dxPath -Pattern 'Dedicated Memory:\s*(\d+)\s*MB' -AllMatches | ForEach-Object { $_.Matches } | ForEach-Object { [int]$_.Groups[1].Value })
         }
@@ -100,7 +97,7 @@ if ($MyInvocation.InvocationName -ne '.') {
     }
     finally {
         if (Test-Path -LiteralPath $dxPath) {
-            Remove-Item -LiteralPath $dxPath -Force -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath $dxPath -Force -ErrorAction Stop
         }
     }
 
@@ -110,7 +107,7 @@ if ($MyInvocation.InvocationName -ne '.') {
         $gpu = $gpus[$i]
         Add-Line ('Graphics card: {0}' -f $gpu.Name)
         Add-Line ('  Driver: {0}' -f $gpu.DriverVersion)
-        if ($i -lt $dedicated.Count) {
+        if ($dedicated.Count -eq 1 -and $gpus.Count -eq 1) {
             $gb = [math]::Round($dedicated[$i] / 1024, 2)
             Add-Line ('  Dedicated memory (GB): {0} (dxdiag)' -f $gb)
         }
@@ -126,7 +123,6 @@ if ($MyInvocation.InvocationName -ne '.') {
     Add-Line '=== Motherboard ==='
     Add-Line ('Manufacturer: {0}' -f $board.Manufacturer)
     Add-Line ('Product: {0}' -f $board.Product)
-    Add-Line ('Serial: {0}' -f $board.SerialNumber)
     Add-Line ''
 
     $bios = Get-CimInstance -ClassName Win32_BIOS
@@ -155,16 +151,32 @@ if ($MyInvocation.InvocationName -ne '.') {
     foreach ($adapter in $adapters) {
         Add-Line ('Adapter: {0}' -f $adapter.Name)
         Add-Line ('  Manufacturer: {0}' -f $adapter.Manufacturer)
-        Add-Line ('  MAC: {0}' -f $adapter.MACAddress)
         if ($adapter.Speed) { Add-Line ('  Speed (Mbps): {0}' -f ([math]::Round($adapter.Speed / 1000000, 0))) }
         Add-Line ''
     }
 
-    $folder = Split-Path -Parent $target
-    if ($folder -and -not (Test-Path -LiteralPath $folder)) {
-        New-Item -ItemType Directory -Path $folder -Force | Out-Null
+    $target = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($target)
+    $folder = [IO.Path]::GetDirectoryName($target)
+    [void][IO.Directory]::CreateDirectory($folder)
+    $staging = [IO.Path]::Combine($folder, [guid]::NewGuid().ToString('N') + '.tmp')
+    $stream = [IO.File]::Open($staging, 'CreateNew', 'Write', 'None')
+    try {
+        try {
+            $writer = [IO.StreamWriter]::new($stream)
+            try { foreach ($line in $script:Report) { $writer.WriteLine($line) } }
+            finally { $writer.Dispose() }
+        } finally { $stream.Dispose() }
+        if ([IO.File]::Exists($target)) {
+            # NullString passes a CLR null backup path on Windows PowerShell.
+            [IO.File]::Replace($staging, $target, [NullString]::Value)
+        } else {
+            [IO.File]::Move($staging, $target)
+        }
     }
-    [IO.File]::WriteAllLines($target, $script:Report)
+    finally { [IO.File]::Delete($staging) }
     Write-Host ('System information written to {0}' -f $target)
-    exit 0
+}
+
+if ($MyInvocation.InvocationName -ne '.') {
+    Write-SystemReport -Target $env:WINDOWSRESCUE_SYSINFO
 }

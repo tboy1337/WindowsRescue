@@ -1,23 +1,43 @@
 @echo off
 :: Enables Win32 long path support (paths longer than 260 characters).
 
-net session >nul 2>&1
-if %errorlevel% neq 0 (
+setlocal EnableExtensions DisableDelayedExpansion
+set "ERRORLEVEL="
+set "NODEFAULTCURRENTDIRECTORYINEXEPATH=1"
+cd /d "%SystemRoot%\System32" || exit /b 1
+if not "%~2"=="" exit /b 2
+if not "%2"=="" exit /b 2
+if /i "%~1"=="/dryrun" (
+    echo Would set LongPathsEnabled to REG_DWORD 1.
+    exit /b 0
+)
+if not "%~1"=="" exit /b 2
+if not "%1"=="" exit /b 2
+set "REG=%SystemRoot%\System32\reg.exe"
+set "KEY=HKLM\SYSTEM\CurrentControlSet\Control\FileSystem"
+rem Registry columns are whitespace-delimited; the redirect belongs to the nested command.
+rem LINT:IGNORE E030,W035
+for /f "usebackq tokens=1,2,3" %%A in (`""%REG%" query "%KEY%" /v LongPathsEnabled 2^>nul"`) do if /i "%%A %%B %%C"=="LongPathsEnabled REG_DWORD 0x1" (
+    echo Long paths are already enabled.
+    exit /b 0
+)
+"%SystemRoot%\System32\fltmc.exe" >nul 2>&1
+if not errorlevel 1 goto :enable
+"%SystemRoot%\System32\net.exe" session >nul 2>&1
+if errorlevel 1 (
     echo This script must be run as Administrator.
     echo Right-click the file and choose "Run as administrator".
-    timeout /t 10 /nobreak
     exit /b 1
 )
 
-reg add "HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Control\FileSystem" /v LongPathsEnabled /t REG_DWORD /d 1 /f
+:enable
+"%REG%" add "%KEY%" /v LongPathsEnabled /t REG_DWORD /d 1 /f
 rem LongPathsEnabled was written, so tell the operator a restart may be needed.
 if %errorlevel% equ 0 (
     echo LongPathsEnabled has been set to 1.
     echo You may need to restart for all applications to pick up the change.
-    timeout /t 10 /nobreak
     exit /b 0
 ) else (
     echo Failed to set LongPathsEnabled.
-    timeout /t 10 /nobreak
     exit /b 1
 )

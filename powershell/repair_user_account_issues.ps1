@@ -3,7 +3,7 @@
 $ErrorActionPreference = 'Stop'
 
 function Start-RescueLog {
-    $dir = Join-Path $env:SystemRoot 'Logs\WindowsRescue'
+    $dir = Join-Path $env:SystemRoot 'Logs\WindowsRescue\UserAccounts'
     if (-not (Test-Path -LiteralPath $dir)) {
         New-Item -ItemType Directory -Path $dir -Force | Out-Null
     }
@@ -18,12 +18,7 @@ function Start-RescueLog {
         $rule = New-Object System.Security.AccessControl.FileSystemAccessRule($id, $rights, $inherit, $none, $allow)
         $acl.AddAccessRule($rule)
     }
-    try {
-        Set-Acl -LiteralPath $dir -AclObject $acl
-    }
-    catch {
-        Write-Host ("WARNING: Could not restrict the log folder: {0}" -f $_.Exception.Message)
-    }
+    Set-Acl -LiteralPath $dir -AclObject $acl -ErrorAction Stop
     $script:RescueLog = Join-Path $dir ('user_accounts_{0}.log' -f (Get-Date -Format 'yyyyMMdd_HHmmss'))
 }
 
@@ -39,71 +34,79 @@ function Write-RescueLog {
     }
 }
 
-Start-RescueLog
-$failed = $false
-Write-RescueLog -Level 'INFO' -Message 'User account check started. Disabled accounts are listed and left disabled. Profiles are not deleted.'
+function Invoke-AccountRepair {
+    Start-RescueLog
+    $failed = $false
+    Write-RescueLog -Level 'INFO' -Message 'User account check started. Disabled accounts are listed and left disabled. Profiles are not deleted.'
 
-try {
-    $profileService = Get-Service -Name 'ProfSvc' -ErrorAction Stop
-    if ($profileService.Status -eq 'Running') {
-        Write-RescueLog -Level 'OK' -Message 'User Profile service is running.'
-    }
-    else {
-        Write-RescueLog -Level 'INFO' -Message 'User Profile service is stopped. Starting it.'
-        Start-Service -Name 'ProfSvc' -ErrorAction Stop
-        $profileService.Refresh()
-        if ((Get-Service -Name 'ProfSvc').Status -ne 'Running') {
-            throw 'User Profile service did not reach Running.'
+    try {
+        $profileService = Get-Service -Name 'ProfSvc' -ErrorAction Stop
+        if ($profileService.Status -eq 'Running') {
+            Write-RescueLog -Level 'OK' -Message 'User Profile service is running.'
         }
-        Write-RescueLog -Level 'OK' -Message 'User Profile service started.'
-    }
-}
-catch {
-    $failed = $true
-    Write-RescueLog -Level 'ERROR' -Message ("User Profile service check failed: {0}" -f $_.Exception.Message)
-}
-
-try {
-    $users = @(Get-LocalUser -ErrorAction Stop)
-    $disabled = @($users | Where-Object { -not $_.Enabled })
-    if ($disabled.Count -eq 0) {
-        Write-RescueLog -Level 'OK' -Message 'No disabled local accounts.'
-    }
-    else {
-        foreach ($account in $disabled) {
-            Write-RescueLog -Level 'INFO' -Message ("Disabled account left unchanged: {0} ({1})" -f $account.Name, $account.SID.Value)
+        elseif ($profileService.Status -eq 'Stopped' -and $profileService.StartType -ne 'Disabled') {
+            Write-RescueLog -Level 'INFO' -Message 'User Profile service is stopped. Starting it.'
+            Start-Service -Name 'ProfSvc' -ErrorAction Stop
+            if ((Get-Service -Name 'ProfSvc').Status -ne 'Running') {
+                throw 'User Profile service did not reach Running.'
+            }
+            Write-RescueLog -Level 'OK' -Message 'User Profile service started.'
+        }
+        else {
+            Write-RescueLog -Level 'WARN' -Message ("User Profile service state {0}, startup {1}; left unchanged." -f $profileService.Status, $profileService.StartType)
         }
     }
-}
-catch {
-    $failed = $true
-    Write-RescueLog -Level 'ERROR' -Message ("Could not list local accounts: {0}" -f $_.Exception.Message)
-}
+    catch {
+        $failed = $true
+        Write-RescueLog -Level 'ERROR' -Message ("User Profile service check failed: {0}" -f $_.Exception.Message)
+    }
 
-try {
-    $profiles = @(Get-CimInstance -ClassName Win32_UserProfile -ErrorAction Stop)
-    $missing = 0
-    foreach ($userProfile in $profiles) {
-        $path = [string]$userProfile.LocalPath
-        if ([string]::IsNullOrWhiteSpace($path)) {
-            continue
+    try {
+        $users = @(Get-LocalUser -ErrorAction Stop)
+        $disabled = @($users | Where-Object { -not $_.Enabled })
+        if ($disabled.Count -eq 0) {
+            Write-RescueLog -Level 'OK' -Message 'No disabled local accounts.'
         }
-        if (-not (Test-Path -LiteralPath $path)) {
-            $missing++
-            Write-RescueLog -Level 'INFO' -Message ("Profile folder is missing and was not deleted: {0} SID {1}" -f $path, $userProfile.SID)
+        else {
+            foreach ($account in $disabled) {
+                Write-RescueLog -Level 'INFO' -Message ("Disabled account left unchanged: {0} ({1})" -f $account.Name, $account.SID.Value)
+            }
         }
     }
-    if ($missing -eq 0) {
-        Write-RescueLog -Level 'OK' -Message 'Every registered profile folder is present.'
+    catch {
+        $failed = $true
+        Write-RescueLog -Level 'ERROR' -Message ("Could not list local accounts: {0}" -f $_.Exception.Message)
     }
-}
-catch {
-    $failed = $true
-    Write-RescueLog -Level 'ERROR' -Message ("Could not read user profiles: {0}" -f $_.Exception.Message)
+
+    try {
+        $profiles = @(Get-CimInstance -ClassName Win32_UserProfile -ErrorAction Stop)
+        $missing = 0
+        foreach ($userProfile in $profiles) {
+            $path = [string]$userProfile.LocalPath
+            if ([string]::IsNullOrWhiteSpace($path)) {
+                $missing++
+                Write-RescueLog -Level 'WARN' -Message ("Registered profile has no folder path: SID {0}." -f $userProfile.SID)
+                continue
+            }
+            if (-not (Test-Path -LiteralPath $path -PathType Container)) {
+                $missing++
+                Write-RescueLog -Level 'INFO' -Message ("Profile folder is missing and was not deleted: {0} SID {1}" -f $path, $userProfile.SID)
+            }
+        }
+        if ($missing -eq 0) {
+            Write-RescueLog -Level 'OK' -Message 'Every registered profile folder is present.'
+        }
+    }
+    catch {
+        $failed = $true
+        Write-RescueLog -Level 'ERROR' -Message ("Could not read user profiles: {0}" -f $_.Exception.Message)
+    }
+
+    Write-RescueLog -Level 'INFO' -Message ("Log: {0}" -f $script:RescueLog)
+    if ($failed) {
+        return 1
+    }
+    return 0
 }
 
-Write-RescueLog -Level 'INFO' -Message ("Log: {0}" -f $script:RescueLog)
-if ($failed) {
-    exit 1
-}
-exit 0
+if ($MyInvocation.InvocationName -ne '.') { exit (Invoke-AccountRepair) }

@@ -2,52 +2,68 @@
 rem Purpose: activate the Ultimate Performance power scheme.
 
 setlocal EnableExtensions DisableDelayedExpansion
+set "ERRORLEVEL="
+if not "%~2"=="" exit /b 2
+if not "%2"=="" exit /b 2
+if /i "%~1"=="/dryrun" (
+    echo Would activate Ultimate Performance, creating one plan only if needed.
+    exit /b 0
+)
+if not "%~1"=="" exit /b 2
+if not "%1"=="" exit /b 2
 set "NODEFAULTCURRENTDIRECTORYINEXEPATH=1"
 cd /d "%SystemRoot%\System32" >nul 2>&1
 if errorlevel 1 (
     echo ERROR: Could not change to %SystemRoot%\System32.
     exit /b 1
 )
-fltmc >nul 2>&1
+"%SystemRoot%\System32\fltmc.exe" >nul 2>&1
 if not errorlevel 1 goto :admin_ok
-net session >nul 2>&1
+"%SystemRoot%\System32\net.exe" session >nul 2>&1
 if not errorlevel 1 goto :admin_ok
 echo This script requires administrator privileges.
 echo Right-click it and select "Run as administrator".
-call :pause_end
 exit /b 1
 
 :admin_ok
 echo WARNING: Ultimate Performance turns off power saving. On a laptop it drains the battery faster.
-"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -Command "if (Get-CimInstance -ClassName Win32_Battery -ErrorAction SilentlyContinue) { exit 2 } else { exit 0 }"
-if errorlevel 2 echo A battery was detected. Switch back to Balanced when you are on battery power.
+"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -Command "try { if (Get-CimInstance -ClassName Win32_Battery -ErrorAction Stop) { exit 2 }; exit 0 } catch { Write-Output ('Battery detection failed: ' + $_.Exception.Message); exit 1 }"
+set "RC=%errorlevel%"
+if "%RC%"=="2" echo A battery was detected. Switch back to Balanced when you are on battery power.
+if not "%RC%"=="2" if not "%RC%"=="0" exit /b 1
 set "GUID=e9a42b02-d5df-448d-aa00-03f14749eb61"
-powercfg /query "%GUID%" >nul 2>&1
+set "POWERCFG=%SystemRoot%\System32\powercfg.exe"
+"%POWERCFG%" /query "%GUID%" >nul 2>&1
 if not errorlevel 1 goto :activate
+set "TEMPLATE=%GUID%"
+set "GUID=70e122f8-c99c-49dd-a724-a27388965d46"
+set "SCHEME_TAG=WindowsRescue-Ultimate-Performance-v1"
+"%POWERCFG%" /query "%GUID%" >nul 2>&1
+if errorlevel 1 goto :create_scheme
+"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -Command "$ErrorActionPreference = 'Stop'; try { $path = 'HKLM:\SYSTEM\CurrentControlSet\Control\Power\User\PowerSchemes\' + $env:GUID; $tag = Get-ItemPropertyValue -LiteralPath $path -Name Description; if ($tag -ceq $env:SCHEME_TAG) { exit 0 }; exit 1 } catch { Write-Output $_.Exception.Message; exit 1 }"
+if not errorlevel 1 goto :activate
+echo ERROR: The destination plan exists but its origin cannot be verified. No plan was activated.
+exit /b 1
+
+:create_scheme
 echo The Ultimate Performance scheme is not installed. Creating it once.
-set "NEWGUID="
-for /f "tokens=4 delims= " %%G in ('powercfg -duplicatescheme "%GUID%" ^| findstr /I /C:"GUID:"') do set "NEWGUID=%%G"
-if not defined NEWGUID (
+"%POWERCFG%" /duplicatescheme "%TEMPLATE%" "%GUID%"
+if errorlevel 1 (
     echo ERROR: Could not create the Ultimate Performance scheme.
-    call :pause_end
     exit /b 1
 )
-set "GUID=%NEWGUID%"
+"%POWERCFG%" /changename "%GUID%" "Ultimate Performance" "%SCHEME_TAG%"
+if errorlevel 1 (
+    echo ERROR: Could not mark the new plan. No plan was activated.
+    exit /b 1
+)
 
 :activate
-powercfg /setactive "%GUID%"
+"%POWERCFG%" /setactive "%GUID%"
 set "RC=%ERRORLEVEL%"
 if not "%RC%"=="0" (
     echo ERROR: Could not activate Ultimate Performance. Exit code %RC%.
-    call :pause_end
     exit /b %RC%
 )
 echo Ultimate Performance is active. Scheme "%GUID%".
-call :pause_end
-exit /b 0
-
-rem Subroutine :pause_end.
-:pause_end
-timeout /t 10 /nobreak >nul 2>&1
-if errorlevel 1 ping -n 11 127.0.0.1 >nul
 exit /b 0

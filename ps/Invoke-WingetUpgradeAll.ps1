@@ -1,1 +1,1 @@
-& winget.exe upgrade --all --accept-package-agreements --accept-source-agreements --disable-interactivity *>&1 | Tee-Object -FilePath $env:WINGET_LOG | Out-Host; exit $LASTEXITCODE
+try { & winget.exe upgrade --all --accept-package-agreements --accept-source-agreements --disable-interactivity 2>&1 | Tee-Object -FilePath $env:WINGET_LOG -ErrorAction Stop | Out-Host; if ($null -eq $LASTEXITCODE) { throw 'WinGet did not return an exit code.' }; exit $LASTEXITCODE } catch { Write-Output $_.Exception.Message; exit 1 }

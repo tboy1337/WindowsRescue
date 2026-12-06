@@ -4,7 +4,7 @@
 ![License](https://img.shields.io/badge/License-CRL-green?style=flat-square)
 ![Version](https://img.shields.io/badge/Version-2.0.0-brightgreen?style=flat-square)
 
-WindowsRescue is a set of double-click Windows 10 and Windows 11 repair scripts. Each script is a `.cmd` file. Scripts that need PowerShell keep that PowerShell in the `.cmd` file, write a temporary `.ps1` under `%TEMP%`, run it, and delete it.
+WindowsRescue is a set of standalone `.cmd` repair scripts intended for Windows 10 and Windows 11. The launchers embed their PowerShell; staging differs by script and privilege level. See the [production audit](docs/production-audit.md) for what has been tested and which live repairs still need validation.
 
 The repository also keeps a decoded copy of that PowerShell for tests and PSScriptAnalyzer. The full scripts are in `powershell\` and `Misc\`. The short commands are under `ps\` and `Misc\Invoke-SpeechMessage.ps1`. The batch files do not call those copies.
 
@@ -19,7 +19,7 @@ The license is the Commercial Restricted License in [LICENSE.md](LICENSE.md).
 - Administrator approval for the repair scripts that change the system
 - [App Installer](https://apps.microsoft.com/detail/9nblggh4nns1) (`winget`) for `update_windows_programs.cmd`
 
-Run `update_windows_programs.cmd` as the user who owns the packages. An elevated `winget` process does not see per-user packages.
+Run `update_windows_programs.cmd` and `update_windows_store.cmd` as the user who owns the packages.
 
 ## How to run a script
 
@@ -31,21 +31,25 @@ The checks in `tests\` compare each checked-in `.ps1` with the PowerShell still 
 
 ```powershell
 Import-Module Pester -MinimumVersion 5.0
-Invoke-Pester -Path .\tests\WindowsRescue.Tests.ps1
+$result = Invoke-Pester -Path .\tests -PassThru
+if ($result.Result -ne 'Passed') { throw 'WindowsRescue tests failed' }
+blinter .
 ```
+
+On Linux or WSL, run `bash tests/repair_ubuntu_tests.sh` for the isolated Ubuntu scenarios and `shellcheck Misc/repair_ubuntu.sh tests/repair_ubuntu_tests.sh` for static analysis. Do not run repair scripts as a substitute for these tests.
 
 ## Scripts that restart, reset, or delete
 
 | Script | What it changes |
 | --- | --- |
-| `repair_drive_mid.cmd`, `repair_drive_max.cmd` | May schedule an offline disk repair and restart in 60 seconds after you confirm. `shutdown /a` cancels that restart. |
-| `optimize_ntfs.cmd` | Changes NTFS behavior settings. Restarts in 30 seconds only if you confirm and every change succeeded. |
-| `update_windows.cmd` | Installs Windows updates. Restarts after a 60 second countdown when Windows Update reports a reboot is required. Press C to cancel. `/includedrivers` also installs drivers. |
+| `repair_drive_mid.cmd`, `repair_drive_max.cmd` | Offline repair requires confirmation. Only a confirmed boot-time repair offers a separate immediate restart without forcing apps closed. Choose N to restart later. Native `/spotfix` and `/b` prompts leave restart manual. |
+| `optimize_ntfs.cmd` | Changes NTFS behavior settings. Offers an immediate, non-forced restart only if every change succeeded. Choose N to restart later. |
+| `update_windows.cmd` | Installs Windows updates. When a restart is required, press R to authorize it; deferring returns 3010 (restart required). `/includedrivers` also installs drivers. |
 | `reset_tcpip.cmd`, `reset_winsock.cmd` | Reset the TCP/IP stack or the Winsock catalog after a confirmation. The reset is used after you restart. The script does not restart for you. |
 | `reset_firewall.cmd` | Restores the default firewall policy and rules after a confirmation, then turns every profile on. Custom rules are removed. |
-| `reset_windows_update.cmd` | Stops the update services, renames `SoftwareDistribution` and `catroot2` to timestamped `.old` folders, and clears BITS jobs. The folders are put back if a required service does not start. |
+| `reset_windows_update.cmd` | Stops running update services and renames their caches. It preserves unrelated BITS jobs and attempts to restore the prior service state. On failure it retains backups rather than overwriting replacement caches. |
 | `free_space_quick.cmd` | Runs Disk Cleanup `/verylowdisk` and `/autoclean`. |
-| `free_space_mid.cmd`, `free_space_max.cmd` | Run a saved Disk Cleanup profile. Rollback images, previous versions, and driver packages are not selected. The max script also deletes files inside the current user's Temp folder and `Windows\Temp`. It does not delete those folders or other users' files. |
+| `free_space_mid.cmd`, `free_space_max.cmd` | Run a temporary Disk Cleanup profile across drives. Max also removes eligible contents of default user and Windows Temp directories, skipping reparse points and preserving the roots. |
 | `repair_windows.cmd` | Runs DISM and SFC. Component cleanup removes superseded updates so they cannot be uninstalled. |
 | `optimize_windows.cmd` | Applies performance tweaks and can undo them with `/undo`. Optional switches are `/mouse`, `/cpu`, `/sysmain`, `/tdr`, and `/all`. |
 
@@ -53,16 +57,16 @@ Invoke-Pester -Path .\tests\WindowsRescue.Tests.ps1
 
 | Script | What it does |
 | --- | --- |
-| `repair_boot.cmd` | Offline boot repair from Windows Recovery, including disk and image repair when you confirm the steps. |
+| `repair_boot.cmd` | Offline boot repair from Windows Recovery. Refuses ambiguous targets, does not format the EFI partition, and verifies a BCD backup on the selected Windows volume before writing. A BCD backup is not a disk image. |
 | `repair_windows.cmd` | Online DISM CheckHealth, ScanHealth, and RestoreHealth when the store is repairable, then SFC. |
 | `repair_drive_quick.cmd` | Online scan of the system volume. It does not restart the computer. |
 | `repair_drive_mid.cmd` | Online scan, then an offline spot fix only when the scan found problems and you confirm. |
 | `repair_drive_max.cmd` | Offline surface repair of the system volume after you confirm. Bad-cluster re-evaluation is a second confirmation. |
-| `repair_wmi.cmd` | Verifies the WMI repository, salvages it if needed, and resets it only if salvage fails. |
+| `repair_wmi.cmd` | Verifies the WMI repository and attempts salvage for corruption. Reset requires persistent corruption and separate confirmation. |
 | `repair_certificates.cmd` | Syncs the trust lists from Windows Update and repairs private-key links in the computer Personal store. |
 | `repair_path.cmd` | Removes empty and duplicate PATH entries. Missing folders are kept. Pass `/y` to apply without a prompt. |
 | `repair_user_account_issues.cmd` | Reports disabled accounts and missing profile folders. The only change is starting the User Profile service when it is stopped. |
-| `repair_network_issues.cmd` | Flushes DNS, starts the DNS client if it is stopped, and renews DHCP on connected adapters. It reports a disabled firewall, a proxy, or a failed connectivity check. |
+| `repair_network_issues.cmd` | Starts the DNS client if stopped, flushes DNS, and renews DHCP on eligible connected adapters. Reports ambiguous adapters and connectivity failures. |
 | `repair_security_issues.cmd` | Turns on firewall profiles that are off, turns Defender real-time monitoring back on when Tamper Protection allows it, and disables the built-in Guest account. |
 | `repair_time_service.cmd` | Menu for resyncing or rebuilding the Windows Time service. On a domain PC, manual NTP peers override the domain time hierarchy. |
 | `Misc\repair_volumes.cmd` | Scans fixed NTFS and ReFS volumes that have a drive letter, then spot-fixes only when the scan found errors. The system volume asks first. |
@@ -71,7 +75,7 @@ Invoke-Pester -Path .\tests\WindowsRescue.Tests.ps1
 
 | Script | What it does |
 | --- | --- |
-| `update_windows.cmd` | Installs Windows updates with PSWindowsUpdate. The PowerShell Gallery is trusted only while that module is installed. |
+| `update_windows.cmd` | Installs Windows updates using PSWindowsUpdate without changing the PowerShell Gallery trust policy. |
 | `update_windows_store.cmd` | Updates Microsoft Store apps, trying the WinRT installer first and WinGet second. |
 | `update_windows_programs.cmd` | Runs `winget upgrade --all` for the current user and writes a log under `%LOCALAPPDATA%\WindowsRescue`. |
 | `free_space_quick.cmd`, `free_space_mid.cmd`, `free_space_max.cmd` | Disk Cleanup, as described above. |
@@ -85,19 +89,19 @@ Invoke-Pester -Path .\tests\WindowsRescue.Tests.ps1
 | `reset_tcpip.cmd` | Resets TCP/IP after a confirmation. |
 | `reset_winsock.cmd` | Resets Winsock after a confirmation. |
 | `reset_firewall.cmd` | Resets the firewall after a confirmation. |
-| `optimize_drives.cmd` | Runs `defrag /C /O`. Boot optimization runs only when the system disk is a hard disk. |
+| `optimize_drives.cmd` | Optimizes eligible fixed volumes with drive letters. Optimize volumes mounted only in folders separately. Boot optimization additionally requires an unambiguous system HDD. |
 | `optimize_ntfs.cmd` | Shows the current NTFS settings and applies the values you enter. Q quits. |
 | `enable_ultimate_performance.cmd` | Activates the Ultimate Performance power plan. It duplicates the hidden plan only when that plan is missing. It disables power saving, which drains a laptop battery. |
 | `optimize_windows.cmd` | Applies the performance tweaks and records an undo baseline. `/dryrun` changes nothing. |
-| `harden_windows.cmd` | Applies the hardening choices in that script. Read it before you run it. |
+| `harden_windows.cmd` | Preview with `/dryrun`. Apply mode captures pre-change state; hardening rollback is manual. |
 
 ## Misc
 
 | Script | What it does |
 | --- | --- |
 | `Misc\get_system_info.cmd` | Writes one system report next to the script. Memory type comes from the SMBIOS field. `dxdiag` runs once. |
-| `Misc\WiFiPasswords.cmd` | Prints saved Wi-Fi keys on the console. It does not write them to a file. |
+| `Misc\WiFiPasswords.cmd` | Requires interactive confirmation before displaying saved Wi-Fi keys. Do not use in a recorded or shared console. |
 | `Misc\print_queue_viewer.cmd` | Interactive print-queue menu. |
 | `Misc\tts.cmd` | Speaks the text in the `TTS_MESSAGE` environment variable. |
 | `Misc\enable_long_paths.cmd` | Enables long file paths for the system. |
-| `Misc\repair_ubuntu.sh` | Filesystem and package checks for Ubuntu. |
+| `Misc\repair_ubuntu.sh` | Debian/Ubuntu checks and optional repairs. `--dry-run` skips mutations, does not need root, and does not create a persistent log unless requested. |

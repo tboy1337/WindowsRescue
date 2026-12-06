@@ -21,32 +21,37 @@ function Repair-PathValue {
     $emptyRemoved = 0
     $duplicatesRemoved = 0
     if (-not [string]::IsNullOrEmpty($Value)) {
-        foreach ($raw in $Value.Split(';')) {
+        # A quoted directory may itself contain a semicolon. Reject malformed
+        # quoting rather than splitting a directory into new search locations.
+        $parts = [regex]::Matches($Value, '\G(?:\s*"[^"]*"\s*|[^";]*)(?:;|$)')
+        $offset = 0
+        foreach ($part in $parts) {
+            if ($part.Length -eq 0 -and -not $Value.EndsWith(';')) { continue }
+            $offset += $part.Length
+            $raw = $part.Value -replace ';$', ''
             $entry = $raw.Trim()
             if ($entry.Length -ge 2 -and $entry.StartsWith('"') -and $entry.EndsWith('"')) {
-                $entry = $entry.Substring(1, $entry.Length - 2).Trim()
+                $entry = $entry.Substring(1, $entry.Length - 2)
             }
             if ([string]::IsNullOrWhiteSpace($entry)) {
                 $emptyRemoved++
                 continue
             }
-            if ($entry.Length -gt 3 -and $entry.EndsWith('\')) {
+            if ($entry -match '^[A-Za-z]:\\.*[^\\]\\+$') {
                 $entry = $entry.TrimEnd('\')
             }
             if (-not $seen.Add($entry)) {
                 $duplicatesRemoved++
                 continue
             }
-            $hasVariable = $entry.Contains('%')
             $expanded = [Environment]::ExpandEnvironmentVariables($entry)
-            if (-not $hasVariable -and -not (Test-Path -LiteralPath $expanded)) {
+            if (-not (Test-Path -LiteralPath $expanded -PathType Container -ErrorAction SilentlyContinue)) {
                 $missing.Add($entry)
             }
-            elseif ($hasVariable -and -not (Test-Path -LiteralPath $expanded)) {
-                $missing.Add($entry)
-            }
+            if ($entry.Contains(';') -or $entry -cne $entry.Trim()) { $entry = '"' + $entry + '"' }
             $entries.Add($entry)
         }
+        if ($offset -ne $Value.Length) { throw 'Malformed quotes in PATH; value was not written.' }
     }
     $cleaned = ($entries -join ';')
     return [pscustomobject]@{
@@ -68,25 +73,41 @@ function Write-RescueLog {
     }
 }
 
+function Open-PathKey {
+    param([Microsoft.Win32.RegistryKey]$Root, [string]$SubKey, [switch]$Writable)
+    if ($Writable) { return $Root.CreateSubKey($SubKey) }
+    return $Root.OpenSubKey($SubKey, $false)
+}
+
+function Read-OpenPathState {
+    param($Key)
+    if (-not $Key -or @($Key.GetValueNames()) -notcontains 'Path') {
+        return [pscustomobject]@{ Present = $false; Kind = [Microsoft.Win32.RegistryValueKind]::ExpandString; Value = '' }
+    }
+    $kind = $Key.GetValueKind('Path')
+    if ($kind -notin 'String', 'ExpandString') { throw "Unsupported PATH registry type: $kind." }
+    $value = [string]$Key.GetValue('Path', '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+    return [pscustomobject]@{ Present = $true; Kind = $kind; Value = $value }
+}
+
+function Assert-PathSnapshot {
+    param($Current, $Expected)
+    if ($Current.Value -cne $Expected.Value -or $Current.Kind -ne $Expected.Kind -or $Current.Present -ne $Expected.Present) {
+        throw 'PATH changed since backup; re-run to review the current value.'
+    }
+}
+
 function Get-PathState {
     param(
         [Parameter(Mandatory)][Microsoft.Win32.RegistryKey]$Root,
         [Parameter(Mandatory)][string]$SubKey
     )
-    $key = $Root.OpenSubKey($SubKey, $false)
-    if (-not $key) {
-        return [pscustomobject]@{ Present = $false; Kind = [Microsoft.Win32.RegistryValueKind]::ExpandString; Value = '' }
-    }
+    $key = Open-PathKey -Root $Root -SubKey $SubKey
     try {
-        if (@($key.GetValueNames()) -notcontains 'Path') {
-            return [pscustomobject]@{ Present = $false; Kind = [Microsoft.Win32.RegistryValueKind]::ExpandString; Value = '' }
-        }
-        $kind = $key.GetValueKind('Path')
-        $value = [string]$key.GetValue('Path', '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
-        return [pscustomobject]@{ Present = $true; Kind = $kind; Value = $value }
+        return Read-OpenPathState $key
     }
     finally {
-        $key.Close()
+        if ($key) { $key.Close() }
     }
 }
 
@@ -95,16 +116,20 @@ function Set-PathState {
         [Parameter(Mandatory)][Microsoft.Win32.RegistryKey]$Root,
         [Parameter(Mandatory)][string]$SubKey,
         [Parameter(Mandatory)][Microsoft.Win32.RegistryValueKind]$Kind,
-        [Parameter(Mandatory)][string]$Value
+        [Parameter(Mandatory)][string]$Value,
+        [psobject]$ExpectedState,
+        [hashtable]$CommitState = @{}
     )
     if ($Value.Length -gt $script:PathLimit) {
         throw "The PATH value is $($Value.Length) characters, above the $script:PathLimit character environment limit."
     }
-    $key = $Root.CreateSubKey($SubKey)
+    $key = Open-PathKey -Root $Root -SubKey $SubKey -Writable
     try {
+        if ($ExpectedState) { Assert-PathSnapshot (Read-OpenPathState $key) $ExpectedState }
         $key.SetValue('Path', $Value, $Kind)
+        $CommitState.Written = $true
         $readBack = [string]$key.GetValue('Path', '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
-        if ($readBack -ne $Value) {
+        if ($readBack -cne $Value) {
             throw 'The PATH value read back from the registry does not match what was written.'
         }
     }
@@ -118,19 +143,32 @@ function Send-SettingChange {
 [DllImport("user32.dll", SetLastError = true, CharSet = CharSet.Auto)]
 public static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint Msg, UIntPtr wParam, string lParam, uint fuFlags, uint uTimeout, out UIntPtr lpdwResult);
 '@
-    $type = Add-Type -MemberDefinition $signature -Name 'Win32SettingChange' -Namespace 'WindowsRescue' -PassThru
+    $type = 'WindowsRescue.Win32SettingChange' -as [type]
+    if (-not $type) {
+        $type = Add-Type -MemberDefinition $signature -Name 'Win32SettingChange' -Namespace 'WindowsRescue' -PassThru
+    }
     $result = [UIntPtr]::Zero
-    [void]$type::SendMessageTimeout([IntPtr]0xffff, 0x1a, [UIntPtr]::Zero, 'Environment', 2, 5000, [ref]$result)
+    if ($type::SendMessageTimeout([IntPtr]0xffff, 0x1a, [UIntPtr]::Zero, 'Environment', 2, 5000, [ref]$result) -eq [IntPtr]::Zero) {
+        throw 'PATH was written, but Windows did not confirm delivery of the environment change notification.'
+    }
 }
 
 function Repair-OnePath {
     param(
         [Parameter(Mandatory)][string]$Name,
         [Parameter(Mandatory)][Microsoft.Win32.RegistryKey]$Root,
-        [Parameter(Mandatory)][string]$SubKey
+        [Parameter(Mandatory)][string]$SubKey,
+        [psobject]$ExpectedState,
+        [psobject]$ApprovedPlan,
+        [hashtable]$CommitState = @{}
     )
-    $state = Get-PathState -Root $Root -SubKey $SubKey
-    $cleaned = Repair-PathValue -Value $state.Value
+    $state = $ExpectedState
+    $cleaned = $ApprovedPlan
+    if (-not $cleaned) {
+        $state = Get-PathState -Root $Root -SubKey $SubKey
+        if ($ExpectedState) { Assert-PathSnapshot $state $ExpectedState }
+        $cleaned = Repair-PathValue -Value $state.Value
+    }
     Write-RescueLog -Level 'INFO' -Message ("{0} PATH: empty removed {1}, duplicates removed {2}, missing kept {3}." -f $Name, $cleaned.EmptyRemoved, $cleaned.DuplicatesRemoved, $cleaned.MissingKept.Count)
     foreach ($missing in $cleaned.MissingKept) {
         Write-RescueLog -Level 'INFO' -Message ("{0} PATH kept a target that is not present now: {1}" -f $Name, $missing)
@@ -143,12 +181,22 @@ function Repair-OnePath {
         throw "$Name PATH would be empty after cleaning, so it was not written."
     }
     $kind = if ($state.Present) { $state.Kind } elseif ($cleaned.Value.Contains('%')) { [Microsoft.Win32.RegistryValueKind]::ExpandString } else { [Microsoft.Win32.RegistryValueKind]::String }
-    Set-PathState -Root $Root -SubKey $SubKey -Kind $kind -Value $cleaned.Value
+    Set-PathState -Root $Root -SubKey $SubKey -Kind $kind -Value $cleaned.Value -ExpectedState $state -CommitState $CommitState
     Write-RescueLog -Level 'OK' -Message "$Name PATH updated as $kind."
     return $true
 }
 
-if ($MyInvocation.InvocationName -ne '.') {
+function Test-PathAdministrator {
+    return ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+}
+
+function Backup-PathState {
+    param([string]$Path, [string[]]$Lines)
+    [IO.File]::WriteAllLines($Path, $Lines)
+}
+
+function Invoke-PathRepair {
+    param([switch]$Yes)
     $logDir = Join-Path $env:LOCALAPPDATA 'WindowsRescue'
     if (-not (Test-Path -LiteralPath $logDir)) {
         New-Item -ItemType Directory -Path $logDir -Force | Out-Null
@@ -158,16 +206,16 @@ if ($MyInvocation.InvocationName -ne '.') {
     if (-not (Test-Path -LiteralPath $backupDir)) {
         New-Item -ItemType Directory -Path $backupDir -Force | Out-Null
     }
-    $backup = Join-Path $backupDir ('PATH_backup_{0}.txt' -f (Get-Date -Format 'yyyyMMdd_HHmmss'))
+    $backup = Join-Path $backupDir ('PATH_backup_{0}_{1}.txt' -f (Get-Date -Format 'yyyyMMdd_HHmmss'), [guid]::NewGuid().ToString('N'))
     $user = Get-PathState -Root ([Microsoft.Win32.Registry]::CurrentUser) -SubKey 'Environment'
     $machine = $null
-    $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+    $isAdmin = Test-PathAdministrator
     $lines = @('USER', $user.Kind.ToString(), $user.Value)
     if ($isAdmin) {
         $machine = Get-PathState -Root ([Microsoft.Win32.Registry]::LocalMachine) -SubKey 'SYSTEM\CurrentControlSet\Control\Session Manager\Environment'
         $lines += @('MACHINE', $machine.Kind.ToString(), $machine.Value)
     }
-    [IO.File]::WriteAllLines($backup, $lines)
+    Backup-PathState -Path $backup -Lines $lines
     Write-RescueLog -Level 'INFO' -Message "Backup: $backup"
     $userClean = Repair-PathValue -Value $user.Value
     $machineClean = $null
@@ -175,41 +223,56 @@ if ($MyInvocation.InvocationName -ne '.') {
     $willChange = $userClean.Changed -or ($machineClean -and $machineClean.Changed)
     if (-not $willChange) {
         Write-RescueLog -Level 'OK' -Message 'No PATH changes are required.'
-        exit 0
+        return 0
     }
     if (-not $Yes) {
         try {
             if ([Console]::IsInputRedirected) {
                 Write-RescueLog -Level 'ERROR' -Message 'Changes are required. Re-run with /y to apply them without a prompt.'
-                exit 2
+                return 2
             }
         }
         catch {
-            exit 2
+            return 2
         }
         $answer = Read-Host 'Apply the PATH changes? [Y/N]'
         if ($answer -notmatch '^(?i:y(es)?)$') {
             Write-RescueLog -Level 'INFO' -Message 'No changes were written.'
-            exit 0
+            return 0
         }
     }
-    $wrote = $false
+    $commit = @{ Written = $false }
+    $errorsFound = [Collections.Generic.List[string]]::new()
     try {
+        foreach ($plan in @($userClean, $machineClean)) {
+            if ($plan -and $plan.Changed -and ([string]::IsNullOrEmpty($plan.Value) -or $plan.Value.Length -gt $script:PathLimit)) {
+                throw 'A planned PATH is empty or over the length limit. No PATH values were written.'
+            }
+        }
         if ($userClean.Changed) {
-            $wrote = (Repair-OnePath -Name 'User' -Root ([Microsoft.Win32.Registry]::CurrentUser) -SubKey 'Environment') -or $wrote
+            $null = Repair-OnePath -Name 'User' -Root ([Microsoft.Win32.Registry]::CurrentUser) -SubKey 'Environment' -ExpectedState $user -ApprovedPlan $userClean -CommitState $commit
         }
         if ($machineClean -and $machineClean.Changed) {
-            $wrote = (Repair-OnePath -Name 'System' -Root ([Microsoft.Win32.Registry]::LocalMachine) -SubKey 'SYSTEM\CurrentControlSet\Control\Session Manager\Environment') -or $wrote
-        }
-        if ($wrote) {
-            Send-SettingChange
-            Write-RescueLog -Level 'OK' -Message 'PATH repair finished. Open a new command prompt to use it.'
+            $null = Repair-OnePath -Name 'System' -Root ([Microsoft.Win32.Registry]::LocalMachine) -SubKey 'SYSTEM\CurrentControlSet\Control\Session Manager\Environment' -ExpectedState $machine -ApprovedPlan $machineClean -CommitState $commit
         }
     }
     catch {
-        Write-RescueLog -Level 'ERROR' -Message $_.Exception.Message
-        Write-RescueLog -Level 'ERROR' -Message "The backup is $backup"
-        exit 1
+        $errorsFound.Add($_.Exception.Message)
     }
-    exit 0
+    finally {
+        if ($commit.Written) {
+            try { Send-SettingChange }
+            catch { $errorsFound.Add("PATH was committed but notification failed: $($_.Exception.Message) Sign out and back in to refresh the session.") }
+        }
+    }
+    if ($errorsFound.Count) {
+        $message = ($errorsFound -join ' ') + " Backup: $backup"
+        try { Write-RescueLog -Level 'ERROR' -Message $message }
+        catch { Write-Warning "$message (Log append failed: $($_.Exception.Message))" }
+        return 1
+    }
+    Write-RescueLog -Level 'OK' -Message 'PATH repair finished. Open a new command prompt to use it.'
+    return 0
 }
+
+if ($MyInvocation.InvocationName -ne '.') { exit (Invoke-PathRepair -Yes:$Yes) }

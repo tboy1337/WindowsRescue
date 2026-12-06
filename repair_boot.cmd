@@ -1,7 +1,7 @@
 @echo off
 setlocal EnableExtensions EnableDelayedExpansion
+set "ERRORLEVEL="
 set /a WR_UN_MAX=999
-set /a WR_ESP_MAX_MB=500
 set /a WR_REBOOT_RC=3010
 set WR_ERR_NOSPACE=267
 set /a PROMPT_TRY_LIMIT=20
@@ -27,12 +27,12 @@ rem    8  Unlock a BitLocker drive and re-detect Windows
 rem
 rem  Safety rules built into this script:
 rem    - No partition is ever deleted or created.
-rem    - The EFI system partition is only reformatted after typing FORMAT.
+rem    - No partition is formatted; unknown or ambiguous layouts are refused.
 rem    - The BCD store is backed up before it is touched and restored if
 rem      bcdboot fails.
 rem    - Boot repair needs an explicit Y after the target is displayed.
 rem
-rem  Logs: X:\repair_boot\repair_boot.log, copied to
+rem  Logs: X:\repair_boot.N\repair_boot.log, copied to
 rem        <Windows drive>\repair_boot_logs\run.N when the script exits.
 rem ============================================================================
 
@@ -42,6 +42,17 @@ if /i "%~1"=="%WR_HELP%" goto usage
 if /i "%~1"=="-h" goto usage
 if /i "%~1"=="--help" goto usage
 
+rem Never resolve a privileged recovery tool from the offline installation or launch folder.
+set "TOOL_DIR=%SystemRoot%\System32"
+pushd "%TOOL_DIR%"
+if errorlevel 1 exit /b 1
+call :recovery_session
+set "FINAL_RC=!errorlevel!"
+popd
+exit /b !FINAL_RC!
+
+rem Run one complete session in the recovery environment's tool directory.
+:recovery_session
 call :check_winre
 if errorlevel 1 (
     echo ERROR: This script must be run from the Windows Recovery Environment or Windows PE.
@@ -50,16 +61,18 @@ if errorlevel 1 (
     exit /b 1
 )
 
-set "WORKDIR=%SystemDrive%\repair_boot"
+set "WORKDIR="
+set "SCRATCH="
+set "BACKUP_DIR="
+call :unique_name "%SystemDrive%\repair_boot" WORKDIR
+if errorlevel 1 exit /b 1
+md "%WORKDIR%" >nul 2>&1
+if errorlevel 1 exit /b 1
 set "LOGFILE=%WORKDIR%\repair_boot.log"
 set "DP_SCRIPT=%WORKDIR%\dp_script.txt"
 set "DP_OUT=%WORKDIR%\dp_out.txt"
 set "DRIVES_FILE=%WORKDIR%\drives.txt"
-if not exist "%WORKDIR%\" md "%WORKDIR%" >nul 2>&1
-if not exist "%WORKDIR%\" (
-    echo ERROR: Could not create the working folder %WORKDIR%.
-    exit /b 1
-)
+set "SESSION_RC=0"
 
 set "RES_CHKDSK=not run"
 set "RES_DISM=not run"
@@ -74,11 +87,10 @@ set "FW_MODE=Unknown"
 set "DISK_STYLE=Unknown"
 set "BOOT_MODE=Unknown"
 set "TARGET_DISK="
-set "ESP_PART="
+set "SYS_PART="
 set "SYS_VOL="
 set "SYS_DRIVE="
 set "SYS_MOUNTED="
-set "MOUNT_METHOD="
 set "BCD_PATH="
 set "DP_USED="
 rem  These are assigned by name in helpers (set "%~2=..." in :ask_yn, WIN_n in
@@ -88,7 +100,6 @@ set "ANS_ADV="
 set "ANS_REVERT="
 set "ANS_BOOT="
 set "ANS_MEM="
-set "ANS_REBUILD="
 set "ANS_FORCE="
 set "ALL_MEM="
 set "WIN_1="
@@ -149,6 +160,7 @@ echo   8  Unlock a BitLocker drive and re-detect Windows
 echo ==============================================================
 set "MENU_CHOICE="
 set /p "MENU_CHOICE=Enter your choice (1-8): "
+if not defined MENU_CHOICE goto finish
 if "!MENU_CHOICE!"=="1" goto do_chkdsk
 if "!MENU_CHOICE!"=="2" goto do_sfcdism
 if "!MENU_CHOICE!"=="3" goto do_startup
@@ -174,6 +186,7 @@ goto menu
 :do_chkdsk
 call :ask_surface
 call :run_chkdsk
+call :record_outcome !errorlevel!
 set /a MENU_VISITS+=1
 call :menu_visits_left
 if errorlevel 1 goto menu_limit
@@ -181,6 +194,7 @@ goto menu_pause
 
 :do_sfcdism
 call :run_sfcdism
+call :record_outcome !errorlevel!
 set /a MENU_VISITS+=1
 call :menu_visits_left
 if errorlevel 1 goto menu_limit
@@ -189,13 +203,15 @@ goto menu_pause
 :do_startup
 set "FORCE_FRESH=0"
 call :run_startup
+call :record_outcome !errorlevel!
 set /a MENU_VISITS+=1
 call :menu_visits_left
 if errorlevel 1 goto menu_limit
 goto menu_pause
 
 :do_memory
-call :run_memdiag N
+call :run_memdiag
+call :record_outcome !errorlevel!
 set /a MENU_VISITS+=1
 call :menu_visits_left
 if errorlevel 1 goto menu_limit
@@ -206,10 +222,13 @@ echo.
 echo ===== ADVANCED BOOT REPAIR =====
 echo This replaces the BCD store with a freshly generated one. Boot entries for
 echo other operating systems on this PC will be removed from the BCD.
-echo The old store is kept as a backup file next to it.
+echo The old store is backed up on the selected Windows volume.
 set "WR_ARG_1=Continue with advanced boot repair?"
 call :ask_yn "!WR_ARG_1!" ANS_ADV N
 if /i not "!ANS_ADV!"=="Y" (
+    rem Retain the cancellation in the summary even if another menu item runs.
+    set "RES_BOOT=cancelled by user"
+    call :record_outcome 2
     set /a MENU_VISITS+=1
     call :menu_visits_left
     if errorlevel 1 goto menu_limit
@@ -217,6 +236,7 @@ if /i not "!ANS_ADV!"=="Y" (
 )
 set "FORCE_FRESH=1"
 call :run_startup
+call :record_outcome !errorlevel!
 set "FORCE_FRESH=0"
 set /a MENU_VISITS+=1
 call :menu_visits_left
@@ -225,6 +245,7 @@ goto menu_pause
 
 :do_unlock
 call :unlock_bitlocker
+if errorlevel 1 goto menu_pause
 call :ensure_windows
 if errorlevel 1 goto finish
 call :detect_environment
@@ -242,55 +263,67 @@ set "WR_ARG_2=Schedule the memory diagnostic for the next boot at the end?"
 call :ask_yn "!WR_ARG_2!" ALL_MEM N
 set "FORCE_FRESH=0"
 call :run_chkdsk
+if errorlevel 1 goto all_stopped
 call :run_sfcdism
+if errorlevel 1 goto all_stopped
 call :run_startup
-if /i "!ALL_MEM!"=="Y" call :run_memdiag Y
+if errorlevel 1 goto all_stopped
+if /i "!ALL_MEM!"=="Y" call :run_memdiag
+if errorlevel 1 goto all_stopped
 goto finish
+
+:all_stopped
+call :record_outcome !errorlevel!
+call :info "Remaining repairs stopped."
+goto finish
+
+rem Preserve failure over cancellation; a later skipped or successful step cannot mask it.
+:record_outcome
+if "%~1"=="0" exit /b 0
+if "%~1"=="2" (
+    if "!SESSION_RC!"=="0" set "SESSION_RC=2"
+) else (
+    set "SESSION_RC=1"
+)
+exit /b 0
 
 rem ============================================================================
 rem  ENVIRONMENT CHECKS
 rem ============================================================================
 :check_winre
 set "IN_PE="
-reg query "HKLM\SYSTEM\CurrentControlSet\Control\MiniNT" >nul 2>&1
+"%SystemRoot%\System32\reg.exe" query "HKLM\SYSTEM\CurrentControlSet\Control\MiniNT" >nul 2>&1
 if not errorlevel 1 set "IN_PE=1"
 if not defined IN_PE (
-    reg query "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\WinPE" >nul 2>&1
+    "%SystemRoot%\System32\reg.exe" query "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\WinPE" >nul 2>&1
     if not errorlevel 1 set "IN_PE=1"
 )
-if not defined IN_PE if /i "%SystemDrive%"=="X:" set "IN_PE=1"
 if not defined IN_PE exit /b 1
 exit /b 0
 
-rem  Verifies the required tools are on PATH (MISSING_REQUIRED) and records which optional
-rem  tools exist (HAVE_*).
+rem  Resolve tools from the recovery image, not the offline installation or launch folder.
 :check_tools
 set "MISSING_REQUIRED="
-for %%T in (diskpart.exe dism.exe sfc.exe chkdsk.exe bcdboot.exe bcdedit.exe reg.exe findstr.exe attrib.exe) do (
-    if "%%~$PATH:T"=="" call :note_missing %%T
+for %%T in (diskpart.exe dism.exe sfc.exe chkdsk.exe bcdboot.exe bcdedit.exe reg.exe findstr.exe attrib.exe fc.exe mountvol.exe) do (
+    if not exist "!TOOL_DIR!\%%T" call :note_missing %%T
 )
-set "HAVE_BOOTREC="
-set "HAVE_BOOTSECT="
+call :locate_bootsect
 set "HAVE_MANAGEBDE="
 set "HAVE_WPEUTIL="
 set "HAVE_FSUTIL="
-for %%T in (bootrec.exe) do (
-    if not "%%~$PATH:T"=="" set "HAVE_BOOTREC=1"
-)
-for %%T in (bootsect.exe) do (
-    if not "%%~$PATH:T"=="" set "HAVE_BOOTSECT=1"
-)
-for %%T in (manage-bde.exe) do (
-    if not "%%~$PATH:T"=="" set "HAVE_MANAGEBDE=1"
-)
-for %%T in (wpeutil.exe) do (
-    if not "%%~$PATH:T"=="" set "HAVE_WPEUTIL=1"
-)
-for %%T in (fsutil.exe) do (
-    if not "%%~$PATH:T"=="" set "HAVE_FSUTIL=1"
-)
-call :log "Optional tools: bootrec=!HAVE_BOOTREC! bootsect=!HAVE_BOOTSECT! manage-bde=!HAVE_MANAGEBDE!"
+if exist "%TOOL_DIR%\manage-bde.exe" set "HAVE_MANAGEBDE=1"
+if exist "%TOOL_DIR%\wpeutil.exe" set "HAVE_WPEUTIL=1"
+if exist "%TOOL_DIR%\fsutil.exe" set "HAVE_FSUTIL=1"
+call :log "Optional tools: bootsect=!HAVE_BOOTSECT! manage-bde=!HAVE_MANAGEBDE!"
 call :log "Optional tools: wpeutil=!HAVE_WPEUTIL! fsutil=!HAVE_FSUTIL!"
+exit /b 0
+
+rem Only accept bootsect from the running recovery image. Never search installation media or PATH.
+:locate_bootsect
+set "HAVE_BOOTSECT="
+for %%T in ("%TOOL_DIR%\bootsect.exe" "%TOOL_DIR%\..\..\sources\bootsect.exe" "%TOOL_DIR%\..\..\boot\bootsect.exe") do (
+    if not defined HAVE_BOOTSECT if exist "%%~fT" set "HAVE_BOOTSECT=%%~fT"
+)
 exit /b 0
 
 rem ---------------------------------------------------------------------------
@@ -349,6 +382,13 @@ if not defined WIN_DRIVE (
 
 :detect_windows_done
 set "TARGET_WINDIR=!WIN_DRIVE!\Windows"
+set "WINDOWS_VOLUME_ID="
+call :read_windows_identity
+if errorlevel 1 (
+    call :info "Cannot identify Windows volume !WIN_DRIVE!."
+    exit /b 2
+)
+set "WINDOWS_VOLUME_ID=!FOUND_ID!"
 echo Using Windows installation on !WIN_DRIVE!
 call :log "Selected Windows installation !WIN_DRIVE!"
 exit /b 0
@@ -374,6 +414,7 @@ echo   R  rescan drives
 echo   Q  quit
 set "EW_ANS="
 set /p "EW_ANS=Choose U, R or Q: "
+if not defined EW_ANS exit /b 1
 if /i "!EW_ANS!"=="Q" exit /b 1
 if /i "!EW_ANS!"=="U" call :unlock_bitlocker
 call :detect_windows
@@ -386,19 +427,19 @@ goto ensure_windows_none
 
 rem ---------------------------------------------------------------------------
 rem  Firmware mode, partition style of the Windows disk, system partition.
-rem  Failures here are not fatal. Boot repair asks the user when unsure.
+rem  This is read-only. Do not retain a usable mode after incomplete discovery.
 rem ---------------------------------------------------------------------------
 :detect_environment
-call :unmount_system_partition
+if defined SYS_MOUNTED exit /b 1
 set "FW_MODE=Unknown"
 set "DISK_STYLE=Unknown"
 set "BOOT_MODE=Unknown"
 set "TARGET_DISK="
-set "ESP_PART="
+set "SYS_PART="
+set "DISK_ID="
 set "SYS_VOL="
 set "SYS_DRIVE="
 set "SYS_MOUNTED="
-set "MOUNT_METHOD="
 set "BCD_PATH="
 echo.
 echo Inspecting firmware mode and disk layout. This takes a few seconds...
@@ -411,27 +452,19 @@ if "!FW_RAW!"=="0x2" set "FW_MODE=UEFI"
 set "WR_ARG_3=Firmware mode of this environment: !FW_MODE! raw value !FW_RAW!"
 call :info "!WR_ARG_3!"
 
-call :dp_begin
-call :dp_add "select volume !WIN_DRIVE:~0,1!"
-call :dp_add "detail volume"
-call :dp_run
+call :windows_disk
 if errorlevel 1 (
     set "WR_ARG_4=WARNING: diskpart could not inspect volume !WIN_DRIVE!"
     call :info "!WR_ARG_4!"
     exit /b 1
 )
-for /f "tokens=2 delims=* " %%A in ('findstr /r /c:"^\* *Disk [0-9]" /c:"^ *Disk [0-9]" "%DP_OUT%"') do if not defined TARGET_DISK set "TARGET_DISK=%%A"
-if not defined TARGET_DISK (
-    set "WR_ARG_5=WARNING: could not determine which disk holds !WIN_DRIVE!"
-    call :info "!WR_ARG_5!"
-    exit /b 1
-)
+set "TARGET_DISK=!FOUND_DISK!"
 set "WR_ARG_6=Windows volume !WIN_DRIVE! is on disk !TARGET_DISK!"
 call :info "!WR_ARG_6!"
 
 call :dp_begin
 call :dp_add "select disk !TARGET_DISK!"
-call :dp_add "detail disk"
+call :dp_add "uniqueid disk"
 call :dp_add "list partition"
 call :dp_run
 if errorlevel 1 (
@@ -440,42 +473,175 @@ if errorlevel 1 (
     exit /b 1
 )
 
-cmd /c findstr /r /c:"{[0-9A-Fa-f]*-[0-9A-Fa-f]*-[0-9A-Fa-f]*-" "%DP_OUT%" >nul 2>&1
-if not errorlevel 1 set "DISK_STYLE=GPT"
-if "!DISK_STYLE!"=="Unknown" (
-    cmd /c findstr /r /c:": [0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f]$" "%DP_OUT%" >nul 2>&1
-    if not errorlevel 1 set "DISK_STYLE=MBR"
+call :read_disk_id
+if errorlevel 1 exit /b 1
+set "DISK_ID=!FOUND_ID!"
+set "DISK_STYLE=GPT"
+if "!DISK_ID:~8!"=="" set "DISK_STYLE=MBR"
+copy /y "%DP_OUT%" "%WORKDIR%\partitions.txt" >nul
+if errorlevel 1 exit /b 1
+set "LAYOUT_ERROR="
+for /f "tokens=2,3 delims=* " %%A in ('findstr /r /c:"^[ *]*Partition [0-9][0-9]* " "%WORKDIR%\partitions.txt"') do (
+    set "CANDIDATE=%%A"
+    set "PART_KIND=%%B"
+    call :inspect_candidate
+    if errorlevel 1 set "LAYOUT_ERROR=1"
 )
+if defined LAYOUT_ERROR exit /b 1
+if not defined SYS_PART exit /b 1
 if "!DISK_STYLE!"=="GPT" set "BOOT_MODE=UEFI"
 if "!DISK_STYLE!"=="MBR" set "BOOT_MODE=BIOS"
-
-for /f "tokens=2 delims= " %%A in ('findstr /i /r /c:"Partition [0-9][0-9]* *System" "%DP_OUT%"') do (
-    if not defined ESP_PART set "ESP_PART=%%A"
-)
-set "WR_VOL_RE=^[ *]*Volume [0-9].*Healthy  *System"
-if "!DISK_STYLE!"=="MBR" (
-    for /f "delims=" %%A in ('findstr /i /r /c:"%WR_VOL_RE%" "%DP_OUT%"') do (
-        if not defined SYS_VOL call :parse_sysvol "%%A"
-    )
-)
-
-call :info "Disk !TARGET_DISK! style=!DISK_STYLE! boot mode=!BOOT_MODE!"
-set "WR_ARG_8=EFI partition=!ESP_PART! BIOS system volume=!SYS_VOL! existing letter=!SYS_DRIVE!"
-call :info "!WR_ARG_8!"
+set "TARGET_DESC=!BOOT_MODE! disk !TARGET_DISK! partition !SYS_PART! volume !SYS_VOL!"
+call :info "Verified target: !TARGET_DESC!"
 exit /b 0
 
-rem  Parses one line of the diskpart volume table. The Ltr column is at a fixed
-rem  offset (character 15). A volume that already has a letter is used as it is.
-:parse_sysvol
-set "PS_LINE=%~1"
-for /f "tokens=2 delims=* " %%N in ("!PS_LINE!") do set "SYS_VOL=%%N"
-set "PS_LTR=!PS_LINE:~15,1!"
-if "!PS_LTR!"==" " exit /b 0
-call :is_letter PS_LTR
-if errorlevel 1 exit /b 0
-set "SYS_DRIVE=!PS_LTR!:"
-set "MOUNT_METHOD=NONE"
-set "BCD_PATH=!SYS_DRIVE!\Boot\BCD"
+rem Keep drive-letter reuse from redirecting operations to a newly attached volume.
+:read_windows_identity
+set "FOUND_ID="
+"%SystemRoot%\System32\mountvol.exe" !WIN_DRIVE!\ /L > "%WORKDIR%\windows_volume.txt" 2>nul
+if errorlevel 1 exit /b 1
+for /f "tokens=2 delims={}" %%G in ('findstr /i /l /c:"Volume{" "%WORKDIR%\windows_volume.txt"') do (
+    if defined FOUND_ID exit /b 1
+    set "FOUND_ID=%%G"
+)
+if not defined FOUND_ID exit /b 1
+if "!FOUND_ID:~35,1!"=="" exit /b 1
+call :validate_disk_id
+exit /b !errorlevel!
+
+rem Reconfirm Windows is still the selected volume before writing or deleting by letter.
+:verify_windows_identity
+if not defined WINDOWS_VOLUME_ID exit /b 1
+call :read_windows_identity
+if errorlevel 1 exit /b 1
+if /i not "!WINDOWS_VOLUME_ID!"=="!FOUND_ID!" exit /b 1
+exit /b 0
+
+rem All volume repairs require one physical disk behind the selected Windows volume.
+:windows_disk
+call :verify_windows_identity
+if errorlevel 1 exit /b 1
+call :dp_begin
+call :dp_add "select volume !WIN_DRIVE:~0,1!"
+call :dp_add "detail volume"
+call :dp_run
+if errorlevel 1 exit /b 1
+call :single_disk
+if errorlevel 1 exit /b 1
+call :verify_windows_identity
+exit /b !errorlevel!
+
+rem Reject spanned volumes, missing rows, and unsupported table formats.
+:single_disk
+set "FOUND_DISK="
+for /f "tokens=2,3 delims=* " %%A in ('findstr /r /c:"^[ *]*Disk [0-9][0-9]* " "%DP_OUT%"') do (
+    if defined FOUND_DISK exit /b 1
+    if /i not "%%B"=="Online" exit /b 1
+    set "FOUND_DISK=%%A"
+)
+call :is_digits FOUND_DISK
+exit /b !errorlevel!
+
+rem Extract only DiskPart's disk ID field, never an arbitrary GUID in its output.
+:read_disk_id
+set "FOUND_ID="
+for /f "tokens=3 delims= " %%A in ('findstr /i /r /c:"^Disk ID: [0-9a-f{][0-9a-f{}-]*$" "%DP_OUT%"') do (
+    if defined FOUND_ID exit /b 1
+    set "FOUND_ID=%%A"
+)
+if not defined FOUND_ID exit /b 1
+call :validate_disk_id
+exit /b !errorlevel!
+
+rem Accept a complete nonzero MBR signature or GUID, and no other disk identifier.
+:validate_disk_id
+set "ID_HEX=!FOUND_ID!"
+if "!ID_HEX:~0,1!"=="{" if "!ID_HEX:~-1!"=="}" set "ID_HEX=!ID_HEX:~1,-1!"
+if "!ID_HEX:~8!"=="" (
+    rem MBR signatures have exactly eight hex digits.
+    if "!ID_HEX:~7!"=="" exit /b 1
+) else (
+    if not "!ID_HEX:~36!"=="" exit /b 1
+    if not "!ID_HEX:~8,1!!ID_HEX:~13,1!!ID_HEX:~18,1!!ID_HEX:~23,1!"=="----" exit /b 1
+    set "ID_HEX=!ID_HEX:-=!"
+    if "!ID_HEX:~31!"=="" exit /b 1
+    if not "!ID_HEX:~32!"=="" exit /b 1
+)
+set "NONZERO_ID=!ID_HEX:0=!"
+if not defined NONZERO_ID exit /b 1
+for %%H in (a b c d e f) do call :strip_hex %%H
+call :digits_only ID_HEX
+exit /b !errorlevel!
+
+rem Replace one hex letter so the remaining characters can be checked as digits.
+:strip_hex
+set "ID_HEX=!ID_HEX:%~1=0!"
+exit /b 0
+
+rem GPT requires an ESP GUID; BIOS requires one active primary NTFS-type partition.
+:inspect_candidate
+call :is_digits CANDIDATE
+if errorlevel 1 exit /b 1
+if "!DISK_STYLE!"=="GPT" if /i not "!PART_KIND!"=="System" exit /b 0
+call :dp_begin
+call :dp_add "select disk !TARGET_DISK!"
+call :dp_add "select partition !CANDIDATE!"
+call :dp_add "detail partition"
+call :dp_run
+if errorlevel 1 exit /b 1
+if "!DISK_STYLE!"=="GPT" (
+    rem The table's System description alone does not establish EFI partition type.
+    cmd /c findstr /i /r /c:"^Type *: *c12a7328-f81f-11d2-ba4b-00a0c93ec93b *$" "%DP_OUT%" >nul
+    if errorlevel 1 exit /b 1
+) else (
+    cmd /c findstr /i /r /c:"^Active *: *No *$" "%DP_OUT%" >nul
+    if not errorlevel 1 exit /b 0
+    cmd /c findstr /i /r /c:"^Active *: *Yes *$" "%DP_OUT%" >nul
+    if errorlevel 1 exit /b 1
+    if /i not "!PART_KIND!"=="Primary" exit /b 1
+    cmd /c findstr /i /r /c:"^Type *: *07 *$" "%DP_OUT%" >nul
+    if errorlevel 1 exit /b 1
+)
+if defined SYS_PART exit /b 1
+set "SYS_PART=!CANDIDATE!"
+call :read_partition_volume
+if errorlevel 1 exit /b 1
+set "SYS_VOL=!FOUND_VOL!"
+set "SYS_DRIVE=!FOUND_DRIVE!"
+exit /b 0
+
+rem Parse only fixed, typed columns; never pass a disk label back through CALL.
+:read_partition_volume
+set "VOL_ROW="
+set "ROW_SEEN="
+set "FOUND_VOL="
+set "FOUND_DRIVE="
+cmd /c findstr /r /c:"^[ *]*Volume [0-9][0-9]* " "%DP_OUT%" > "%WORKDIR%\partition_volume.txt"
+if errorlevel 1 exit /b 1
+for /f "delims=" %%A in ('type "%WORKDIR%\partition_volume.txt"') do (
+    if defined ROW_SEEN exit /b 1
+    set "ROW_SEEN=1"
+)
+rem Read bytes as input data; interpolating a FOR variable would expand bangs in labels.
+set /p "VOL_ROW="<"%WORKDIR%\partition_volume.txt"
+if not defined VOL_ROW exit /b 1
+call :volume_fields
+call :is_digits FOUND_VOL
+if errorlevel 1 exit /b 1
+if "!DISK_STYLE!"=="GPT" if /i not "!VOL_FS!"=="FAT32" exit /b 1
+if "!DISK_STYLE!"=="MBR" if /i not "!VOL_FS!"=="NTFS " exit /b 1
+if "!VOL_LETTER!"==" " exit /b 0
+call :is_letter VOL_LETTER
+if errorlevel 1 exit /b 1
+set "FOUND_DRIVE=!VOL_LETTER!:"
+
+exit /b 0
+
+rem Extract fields from DiskPart's English volume table.
+:volume_fields
+for /f "tokens=2 delims=* " %%V in ("!VOL_ROW:~0,14!") do set "FOUND_VOL=%%V"
+set "VOL_LETTER=!VOL_ROW:~15,1!"
+set "VOL_FS=!VOL_ROW:~32,5!"
 exit /b 0
 
 rem ============================================================================
@@ -497,7 +663,6 @@ set "%~2="
 set "YN_ANS="
 set /p "YN_ANS=%~1 [Y/N, default %~3]: "
 if not defined YN_ANS set "YN_ANS=%~3"
-set "YN_ANS=!YN_ANS:~0,1!"
 if /i "!YN_ANS!"=="Y" (
     set "%~2=Y"
 ) else (
@@ -505,13 +670,6 @@ if /i "!YN_ANS!"=="Y" (
 )
 call :log "Prompt answered %~2=!%~2! for: %~1"
 exit /b 0
-
-rem  call :ask_typed "prompt" EXPECTED_WORD   - returns 0 only on an exact match
-:ask_typed
-set "TY_ANS="
-set /p "TY_ANS=%~1: "
-if /i "!TY_ANS!"=="%~2" exit /b 0
-exit /b 1
 
 rem  call :digits_only VARNAME   - returns 0 if the variable is non-empty and
 rem  holds only the characters 0 to 9. Digits are removed by string substitution
@@ -543,29 +701,9 @@ for %%L in (A B C D E F G H I J K L M N O P Q R S T U V W X Y Z) do if /i "!IL_V
 if defined IL_OK exit /b 0
 exit /b 1
 
-rem  call :ask_number RESULT_VAR "prompt"   - returns 1 if the user typed Q
-:ask_number
-set "AN_VAR=%~1"
-set /a AN_TRIES=0
-
-:ask_number_loop
-set "AN_IN="
-set /p "AN_IN=%~2 (or Q to cancel): "
-if /i "!AN_IN!"=="Q" exit /b 1
-call :is_digits AN_IN
-if errorlevel 1 (
-    rem Accept only digits, and stop after too many rejections.
-    echo Please enter digits only.
-    set /a AN_TRIES+=1
-    call :an_tries_left
-    if errorlevel 1 exit /b 1
-    goto ask_number_loop
-)
-set "!AN_VAR!=!AN_IN!"
-exit /b 0
-
 rem  call :unique_name "base" RESULT_VAR   - RESULT_VAR becomes base.N, unused
 :unique_name
+set "%~2="
 set "UN_N=0"
 
 :unique_name_loop
@@ -591,32 +729,27 @@ rem ============================================================================
 rem  DISKPART HELPERS
 rem  diskpart.exe documents exit code 0 as success and 1 to 5 as failures, and it
 rem  stops a script at the first failing command. Consecutive diskpart runs can
-rem  fail when started too quickly, so runs are spaced out and retried once.
+rem  fail when started too quickly, so runs are spaced out. Never replay a write.
 rem ============================================================================
 :dp_begin
+set "DP_BAD="
 type nul > "%DP_SCRIPT%"
+if errorlevel 1 set "DP_BAD=1"
 exit /b 0
 
 rem  Appends one line to the diskpart script.
 :dp_add
 >>"%DP_SCRIPT%" echo(%~1
+if errorlevel 1 set "DP_BAD=1"
 exit /b 0
 
-rem  Runs the diskpart script, logs it, retries once after a pause, and returns diskpart's exit
-rem  code.
+rem  Run only a completely written script and preserve DiskPart's exit code.
 :dp_run
-if defined DP_USED call :wait_secs 5
+if defined DP_BAD exit /b 1
+if defined DP_USED call :wait_secs 15
 set "DP_USED=1"
 diskpart /s "%DP_SCRIPT%" > "%DP_OUT%" 2>&1
 set "DP_RC=!errorlevel!"
-rem Diskpart failed, so retry the same script once after a short pause.
-if not "!DP_RC!"=="0" (
-    set "WR_ARG_10=diskpart returned !DP_RC!, retrying once after a pause"
-    call :log "!WR_ARG_10!"
-    call :wait_secs 15
-    diskpart /s "%DP_SCRIPT%" > "%DP_OUT%" 2>&1
-    set "DP_RC=!errorlevel!"
-)
 >>"%LOGFILE%" echo ---- diskpart exit code !DP_RC!, script follows
 >>"%LOGFILE%" type "%DP_SCRIPT%"
 >>"%LOGFILE%" echo ---- diskpart output follows
@@ -626,8 +759,11 @@ exit /b !DP_RC!
 rem  Picks a drive letter that is not in use. Result in FREE_LETTER, no colon.
 :find_free_letter
 set "FREE_LETTER="
-type nul > "%DRIVES_FILE%"
-if defined HAVE_FSUTIL fsutil fsinfo drives > "%DRIVES_FILE%" 2>nul
+if not defined HAVE_FSUTIL exit /b 1
+fsutil fsinfo drives > "%DRIVES_FILE%" 2>nul
+if errorlevel 1 exit /b 1
+call :drive_listed !WIN_DRIVE:~0,1!
+if errorlevel 1 exit /b 1
 for %%D in (S T U V W R Q P O N M L K J I H G F E) do (
     if not defined FREE_LETTER (
         call :drive_listed %%D
@@ -642,162 +778,80 @@ rem  SYSTEM PARTITION (EFI system partition or BIOS active partition)
 rem ============================================================================
 rem  Sets SYS_DRIVE and BCD_PATH. Returns 0 on success.
 :mount_system_partition
-if defined SYS_DRIVE exit /b 0
-if /i "!BOOT_MODE!"=="UEFI" goto mount_uefi
-if /i "!BOOT_MODE!"=="BIOS" goto mount_bios
-exit /b 1
-
-:mount_uefi
-if not defined TARGET_DISK goto mount_uefi_manual
-if not defined ESP_PART goto mount_uefi_manual
-goto mount_uefi_assign
-
-:mount_uefi_manual
-call :manual_pick_esp
+set "EXPECTED=!DISK_ID!/!TARGET_DISK!/!SYS_PART!/!SYS_VOL!/!SYS_DRIVE!/!BOOT_MODE!"
+call :detect_environment
 if errorlevel 1 exit /b 1
-
-:mount_uefi_assign
+if not "!EXPECTED!"=="!DISK_ID!/!TARGET_DISK!/!SYS_PART!/!SYS_VOL!/!SYS_DRIVE!/!BOOT_MODE!" exit /b 1
+if not "!FW_MODE!"=="!BOOT_MODE!" exit /b 1
+if defined SYS_DRIVE goto mount_verified
 call :find_free_letter
-if errorlevel 1 (
-    set "WR_ARG_11=ERROR: no free drive letter is available for the EFI system partition"
-    call :info "!WR_ARG_11!"
-    exit /b 1
-)
+if errorlevel 1 exit /b 1
 call :dp_begin
 call :dp_add "select disk !TARGET_DISK!"
-call :dp_add "select partition !ESP_PART!"
+call :dp_add "select partition !SYS_PART!"
 call :dp_add "assign letter=!FREE_LETTER!"
 call :dp_run
 if errorlevel 1 (
-    set "WR_ARG_12=ERROR: diskpart could not assign a drive letter to the EFI system partition"
-    call :info "!WR_ARG_12!"
+    call :info "Assignment failed; inspect !FREE_LETTER!: manually."
     exit /b 1
 )
 set "SYS_DRIVE=!FREE_LETTER!:"
 set "SYS_MOUNTED=1"
-set "MOUNT_METHOD=PART"
-set "BCD_PATH=!SYS_DRIVE!\EFI\Microsoft\Boot\BCD"
-set "WR_ARG_13=EFI system partition is disk !TARGET_DISK! partition !ESP_PART!, mounted as"
-set "WR_ARG_13=%WR_ARG_13% !SYS_DRIVE!"
-call :info "!WR_ARG_13!"
-exit /b 0
 
-:mount_bios
-if not defined SYS_VOL goto mount_bios_manual
-goto mount_bios_assign
-
-:mount_bios_manual
-call :manual_pick_sysvol
+:mount_verified
+call :verify_targets
 if errorlevel 1 exit /b 1
-if defined SYS_DRIVE exit /b 0
-
-:mount_bios_assign
-call :find_free_letter
-if errorlevel 1 (
-    set "WR_ARG_14=ERROR: no free drive letter is available for the system partition"
-    call :info "!WR_ARG_14!"
-    exit /b 1
-)
-call :dp_begin
-call :dp_add "select volume !SYS_VOL!"
-call :dp_add "assign letter=!FREE_LETTER!"
-call :dp_run
-if errorlevel 1 (
-    set "WR_ARG_15=ERROR: diskpart could not assign a drive letter to the system volume"
-    call :info "!WR_ARG_15!"
-    exit /b 1
-)
-set "SYS_DRIVE=!FREE_LETTER!:"
-set "SYS_MOUNTED=1"
-set "MOUNT_METHOD=VOL"
 set "BCD_PATH=!SYS_DRIVE!\Boot\BCD"
-set "WR_ARG_16=BIOS system volume !SYS_VOL! mounted as !SYS_DRIVE!"
-call :info "!WR_ARG_16!"
+if "!BOOT_MODE!"=="UEFI" set "BCD_PATH=!SYS_DRIVE!\EFI\Microsoft\Boot\BCD"
 exit /b 0
 
-rem  Lets the user pick the disk and EFI system partition when detection failed. Refuses a
-rem  partition that is not type System.
-:manual_pick_esp
-echo.
-echo The EFI system partition could not be detected automatically.
-call :dp_begin
-call :dp_add "list disk"
-call :dp_run
-cmd /c type "%DP_OUT%"
-set "WR_ARG_17=Enter the number of the disk that contains Windows"
-call :ask_number TARGET_DISK "%WR_ARG_17%"
-if errorlevel 1 exit /b 1
+rem Check the disk signature, partition, volume number and actual letter together.
+:verify_mapping
 call :dp_begin
 call :dp_add "select disk !TARGET_DISK!"
-call :dp_add "list partition"
+call :dp_add "uniqueid disk"
+call :dp_add "select partition !SYS_PART!"
+call :dp_add "detail partition"
 call :dp_run
-cmd /c type "%DP_OUT%"
-set "WR_ARG_18=Enter the partition number of the EFI system partition, type System, about 100 to"
-set "WR_ARG_18=%WR_ARG_18% %WR_ESP_MAX_MB% MB"
-call :ask_number ESP_PART "%WR_ARG_18%"
 if errorlevel 1 exit /b 1
-cmd /c findstr /i /r /c:"Partition !ESP_PART! *System" "%DP_OUT%" >nul 2>&1
-rem Refuse a partition that diskpart did not list as type System.
-if errorlevel 1 (
-    set "WR_ARG_19=ERROR: partition !ESP_PART! on disk !TARGET_DISK! is not of type System,"
-    set "WR_ARG_19=%WR_ARG_19% refusing to use it"
-    call :info "!WR_ARG_19!"
-    set "ESP_PART="
-    exit /b 1
-)
+call :read_disk_id
+if errorlevel 1 exit /b 1
+if /i not "!FOUND_ID!"=="!DISK_ID!" exit /b 1
+call :read_partition_volume
+if errorlevel 1 exit /b 1
+if not "!FOUND_VOL!"=="!SYS_VOL!" exit /b 1
+if /i not "!FOUND_DRIVE!"=="!SYS_DRIVE!" exit /b 1
 exit /b 0
 
-rem  Lets the user pick the BIOS system volume, or W for the Windows drive itself, when
-rem  detection failed.
-:manual_pick_sysvol
-echo.
-echo The BIOS system partition could not be detected automatically.
-call :dp_begin
-call :dp_add "list volume"
-call :dp_run
-cmd /c type "%DP_OUT%"
-echo.
-echo Enter the volume number of the small System Reserved volume that holds
-echo bootmgr, or W if the boot files live on the Windows drive itself.
-set "MP_IN="
-set /p "MP_IN=Volume number, W, or Q to cancel: "
-if /i "!MP_IN!"=="Q" exit /b 1
-rem The Windows drive itself holds the boot files, so no separate volume is mounted.
-if /i "!MP_IN!"=="W" (
-    set "SYS_DRIVE=!WIN_DRIVE!"
-    set "SYS_MOUNTED="
-    set "MOUNT_METHOD=NONE"
-    set "BCD_PATH=!SYS_DRIVE!\Boot\BCD"
-    exit /b 0
-)
-call :is_digits MP_IN
-if errorlevel 1 (
-    echo Not a valid volume number.
-    exit /b 1
-)
-set "SYS_VOL=!MP_IN!"
-exit /b 0
+rem Reconfirm both ends of a boot repair after long-running tools or before rollback.
+:verify_targets
+call :verify_mapping
+if errorlevel 1 exit /b 1
+call :verify_windows_identity
+exit /b !errorlevel!
 
 rem  Removes the drive letter this script assigned to the system partition. Never touches a
 rem  letter it did not assign.
 :unmount_system_partition
 if not defined SYS_MOUNTED exit /b 0
-if not defined SYS_DRIVE exit /b 0
+call :verify_mapping
+if errorlevel 1 goto unmount_failed
 call :dp_begin
-if /i "!MOUNT_METHOD!"=="PART" (
-    call :dp_add "select disk !TARGET_DISK!"
-    call :dp_add "select partition !ESP_PART!"
-) else (
-    call :dp_add "select volume !SYS_DRIVE:~0,1!"
-)
+call :dp_add "select disk !TARGET_DISK!"
+call :dp_add "select partition !SYS_PART!"
 call :dp_add "remove letter=!SYS_DRIVE:~0,1!"
 call :dp_run
+if errorlevel 1 goto unmount_failed
 set "WR_ARG_20=Unmounted !SYS_DRIVE!, diskpart exit code !DP_RC!"
 call :log "!WR_ARG_20!"
 set "SYS_MOUNTED="
 set "SYS_DRIVE="
 set "BCD_PATH="
 exit /b 0
+
+:unmount_failed
+call :info "Unmount failed: !SYS_DRIVE!, !TARGET_DESC!."
+exit /b 1
 
 rem ============================================================================
 rem  BITLOCKER
@@ -815,6 +869,7 @@ set "UB_IN="
 set /p "UB_IN=Drive letter to unlock, for example D: "
 if not defined UB_IN exit /b 1
 set "UB_LETTER=!UB_IN:~0,1!"
+if /i not "!UB_IN!"=="!UB_LETTER!" if /i not "!UB_IN!"=="!UB_LETTER!:" exit /b 1
 call :is_letter UB_LETTER
 if errorlevel 1 (
     echo That is not a valid drive letter.
@@ -875,6 +930,12 @@ rem  fixed, 2 cleanup performed, 3 could not check or could not fix.
 rem  /r and /x both include /f, so /f is not repeated.
 rem ============================================================================
 :run_chkdsk
+call :windows_disk
+if errorlevel 1 (
+    set "RES_CHKDSK=aborted, Windows disk not verified"
+    call :info "!RES_CHKDSK!"
+    exit /b 1
+)
 echo.
 echo ===== DISK CHECK AND REPAIR =====
 set "CK_FLAGS=/f /x"
@@ -884,14 +945,21 @@ call :info "!WR_ARG_22!"
 chkdsk !WIN_DRIVE! !CK_FLAGS!
 set "RC=!errorlevel!"
 call :interpret_chkdsk !RC! RES_CHKDSK
-exit /b 0
+call :disk_check_ok
+exit /b !errorlevel!
+
+rem Only a clean or successfully repaired filesystem can proceed to further writes.
+:disk_check_ok
+if "!RC!"=="0" exit /b 0
+if "!RC!"=="1" exit /b 0
+exit /b 1
 
 rem  call :interpret_chkdsk CODE RESULT_VAR
 :interpret_chkdsk
 set "CK_MSG=chkdsk exit code %~1, the volume could not be checked or fixed"
 if "%~1"=="0" set "CK_MSG=OK, no errors found"
 if "%~1"=="1" set "CK_MSG=OK, errors were found and fixed"
-if "%~1"=="2" set "CK_MSG=OK, cleanup was performed"
+if "%~1"=="2" set "CK_MSG=cleanup reported, repair not verified"
 set "%~2=!CK_MSG!"
 call :info "chkdsk result: !CK_MSG!"
 exit /b 0
@@ -914,11 +982,19 @@ echo.
 echo ===== SYSTEM FILE REPAIR =====
 set "RES_DISM=not run"
 set "RES_SFC=not run"
-set "SCRATCH=!WIN_DRIVE!\_repair_boot_scratch"
-rem  The recovery RAM disk is small, so the DISM log goes on the Windows drive.
+call :windows_disk
+if errorlevel 1 (
+    set "RES_DISM=aborted, Windows disk not verified"
+    call :info "!RES_DISM!"
+    exit /b 1
+)
+set "IMAGE_RC=0"
+call :unique_name "!WIN_DRIVE!\_repair_boot_scratch" SCRATCH
+if errorlevel 1 goto scratch_failed
+md "!SCRATCH!" >nul 2>&1
+if errorlevel 1 goto scratch_failed
+set "SCRATCH_ARG=/scratchdir:!SCRATCH!"
 set "DISM_LOG=%WORKDIR%\dism.log"
-if not exist "!WIN_DRIVE!\repair_boot_logs\" md "!WIN_DRIVE!\repair_boot_logs" >nul 2>&1
-if exist "!WIN_DRIVE!\repair_boot_logs\" set "DISM_LOG=!WIN_DRIVE!\repair_boot_logs\dism.log"
 call :info "DISM log: !DISM_LOG!"
 set "WR_ARG_23=Starting DISM and SFC for !WIN_DRIVE!. This can take 20 to 60 minutes."
 call :info "!WR_ARG_23!"
@@ -932,20 +1008,25 @@ if exist "!TARGET_WINDIR!\WinSxS\pending.xml" (
     set "WR_ARG_24=Revert pending servicing actions now?"
     call :ask_yn "!WR_ARG_24!" ANS_REVERT N
     if /i "!ANS_REVERT!"=="Y" (
-        dism /image:!WIN_DRIVE!\ /cleanup-image /revertpendingactions /logpath:!DISM_LOG!
-        call :info "DISM revertpendingactions exit code !errorlevel!"
+        call :verify_image_target
+        if errorlevel 1 goto scratch_cleanup
+        dism /image:!WIN_DRIVE!\ /cleanup-image /revertpendingactions !SCRATCH_ARG! /logpath:!DISM_LOG!
+        set "RC=!errorlevel!"
+        set "RES_DISM=revert pending actions exit code !RC!, restart and reassess before continuing"
+        call :info "!RES_DISM!"
+        set "IMAGE_RC=1"
+        goto scratch_cleanup
     )
 )
-
-set "SCRATCH_ARG="
-if not exist "!SCRATCH!\" md "!SCRATCH!" >nul 2>&1
-if exist "!SCRATCH!\" set "SCRATCH_ARG=/scratchdir:!SCRATCH!"
-if not defined SCRATCH_ARG call :info "WARNING: could not create a scratch folder, DISM will use the recovery RAM disk"
 
 set "ST_CHECK="
 set "ST_SCAN="
 call :dism_check checkhealth ST_CHECK
+if not "!IMAGE_RC!"=="0" goto scratch_cleanup
 call :dism_check scanhealth ST_SCAN
+if not "!IMAGE_RC!"=="0" goto scratch_cleanup
+if "!ST_CHECK!"=="IRREPARABLE" goto image_irreparable
+if "!ST_SCAN!"=="IRREPARABLE" goto image_irreparable
 
 set "DO_RESTORE="
 set "ALL_HEALTHY="
@@ -954,7 +1035,7 @@ if "!ST_SCAN!"=="CORRUPT" set "DO_RESTORE=1"
 if "!ST_CHECK!"=="HEALTHY" if "!ST_SCAN!"=="HEALTHY" set "ALL_HEALTHY=1"
 call :info "DISM check results: CheckHealth=!ST_CHECK! ScanHealth=!ST_SCAN!"
 
-rem Pending actions were recorded, so offer to revert them before DISM.
+rem Only recognized output from both checks is sufficient to skip RestoreHealth.
 if defined DO_RESTORE (
     echo.
     echo DISM reported component store problems. Running RestoreHealth.
@@ -966,11 +1047,15 @@ if defined DO_RESTORE (
 ) else (
     call :dism_unverified
 )
+if not "!IMAGE_RC!"=="0" goto scratch_cleanup
 
 echo.
 call :info "Running SFC offline against !WIN_DRIVE!"
+call :verify_image_target
+if errorlevel 1 goto scratch_cleanup
 sfc /scannow /offbootdir=!WIN_DRIVE!\ /offwindir=!TARGET_WINDIR!
 set "RC=!errorlevel!"
+if not "!RC!"=="0" set "IMAGE_RC=1"
 call :info "SFC exit code !RC!"
 set "RES_SFC=finished, exit code !RC!, details in sfcdetails.txt"
 if exist "!TARGET_WINDIR!\Logs\CBS\CBS.log" (
@@ -978,21 +1063,43 @@ if exist "!TARGET_WINDIR!\Logs\CBS\CBS.log" (
     set "WR_ARG_25=SFC detail lines saved to %WORKDIR%\sfcdetails.txt"
     call :info "!WR_ARG_25!"
 )
+goto scratch_cleanup
 
-if exist "!SCRATCH!\" rd /s /q "!SCRATCH!" >nul 2>&1
-exit /b 0
+:image_irreparable
+set "RES_DISM=failed, component store is not repairable"
+call :info "!RES_DISM!"
+set "IMAGE_RC=1"
+
+:scratch_cleanup
+call :verify_windows_identity
+if errorlevel 1 (
+    call :info "Target changed. Scratch retained: !SCRATCH!"
+    exit /b 1
+)
+rd /s /q "!SCRATCH!" >nul 2>&1
+if exist "!SCRATCH!\" (
+    call :info "Scratch cleanup failed: !SCRATCH!"
+    set "IMAGE_RC=1"
+)
+exit /b !IMAGE_RC!
+
+:scratch_failed
+set "RES_DISM=failed to create a private scratch directory"
+call :info "!RES_DISM!"
+exit /b 1
 
 rem  call :dism_check checkhealth|scanhealth RESULT_VAR
 rem  RESULT_VAR becomes HEALTHY, CORRUPT or FAILED, and RESULT_VAR_RC holds the
 rem  DISM exit code. The exit code DISM uses for a repairable store is not
-rem  documented, so the output text is checked first: "is repairable" and "is not
-rem  repairable" mean CORRUPT whatever the exit code. Otherwise exit code 0 plus
-rem  "No component store corruption detected" means HEALTHY, exit code 0 with any
-rem  other text means CORRUPT, and a non-zero exit code means FAILED. Output goes
+rem  documented, so the output text is checked first: "is repairable" means
+rem  CORRUPT. "Not repairable" is terminal. Otherwise only exit code 0 plus
+rem  "No component store corruption detected" means HEALTHY. Output goes
 rem  to a file because DISM draws a progress bar, so these checks print nothing
 rem  until they finish. A pending reboot can make DISM report repairable even
 rem  when nothing is wrong, which is why pending actions are offered first.
 :dism_check
+call :verify_image_target
+if errorlevel 1 exit /b 1
 set "DC_OUT=%WORKDIR%\dism_%~1.txt"
 set "DC_STATE=FAILED"
 echo.
@@ -1004,10 +1111,11 @@ set "DC_RC=!errorlevel!"
 >>"%LOGFILE%" type "!DC_OUT!"
 cmd /c findstr /v /b /c:"[" "!DC_OUT!"
 call :info "DISM /%~1 exit code !DC_RC!"
-cmd /c findstr /c:"component store is repairable" /c:"component store is not repairable" "!DC_OUT!" >nul 2>&1
+cmd /c findstr /c:"component store is repairable" "!DC_OUT!" >nul 2>&1
 if not errorlevel 1 set "DC_STATE=CORRUPT"
+cmd /c findstr /c:"component store is not repairable" /c:"component store cannot be repaired" "!DC_OUT!" >nul 2>&1
+if not errorlevel 1 set "DC_STATE=IRREPARABLE"
 if "!DC_STATE!"=="FAILED" if "!DC_RC!"=="0" (
-    set "DC_STATE=CORRUPT"
     cmd /c findstr /c:"No component store corruption detected" "!DC_OUT!" >nul 2>&1
     if not errorlevel 1 set "DC_STATE=HEALTHY"
 )
@@ -1018,6 +1126,22 @@ exit /b 0
 rem  Runs /RestoreHealth with an optional repair source and sets RES_DISM.
 :dism_restore
 call :find_dism_source
+call :verify_image_target
+if errorlevel 1 exit /b 1
+call :restore_image
+exit /b !errorlevel!
+
+rem Recheck the selected Windows volume after prompts and lengthy servicing operations.
+:verify_image_target
+call :verify_windows_identity
+if not errorlevel 1 exit /b 0
+set "RES_DISM=aborted, Windows volume identity changed or could not be verified"
+call :info "!RES_DISM!"
+set "IMAGE_RC=1"
+exit /b 1
+
+rem Run the native restore only after source selection and target verification.
+:restore_image
 call :info "Running DISM RestoreHealth against !WIN_DRIVE!"
 dism /image:!WIN_DRIVE!\ /cleanup-image /restorehealth !SRC_ARG! !SCRATCH_ARG! /logpath:!DISM_LOG!
 set "RC=!errorlevel!"
@@ -1027,8 +1151,10 @@ if "!RC!"=="0" (
     set "RES_DISM=OK, RestoreHealth completed"
 ) else if "!RC!"=="!WR_REBOOT_RC!" (
     set "RES_DISM=OK, RestoreHealth completed, restart required"
+    set "IMAGE_RC=1"
 ) else (
     set "RES_DISM=FAILED, RestoreHealth exit code !RC!"
+    set "IMAGE_RC=1"
     call :dism_hints
 )
 exit /b 0
@@ -1047,6 +1173,7 @@ if /i "!ANS_FORCE!"=="Y" (
     call :dism_restore
 ) else (
     set "RES_DISM=NOT VERIFIED, the health checks did not complete, nothing was repaired"
+    set "IMAGE_RC=1"
 )
 exit /b 0
 
@@ -1119,6 +1246,14 @@ rem ============================================================================
 rem  3 and 6  BOOT REPAIR
 rem ============================================================================
 :run_startup
+call :startup_operation
+set "OP_RC=!errorlevel!"
+call :unmount_system_partition
+if errorlevel 1 exit /b 1
+exit /b !OP_RC!
+
+rem Run one targeted repair; the caller owns cleanup for every exit path.
+:startup_operation
 echo.
 echo ===== BOOT REPAIR =====
 set "RES_BOOT=not run"
@@ -1130,25 +1265,22 @@ if errorlevel 1 (
     set "RES_BOOT=skipped, boot mode could not be determined"
     exit /b 1
 )
-call :mount_system_partition
-if errorlevel 1 (
-    set "RES_BOOT=skipped, system partition not available"
-    echo The boot partition could not be located, so nothing was changed.
-    if /i "!BOOT_MODE!"=="UEFI" echo If the EFI system partition is gone, recreate it with diskpart first.
+if "!BOOT_MODE!"=="BIOS" if not defined HAVE_BOOTSECT (
+    set "RES_BOOT=skipped, trusted bootsect.exe is missing from this recovery image"
+    call :info "!RES_BOOT!"
     exit /b 1
 )
-
 echo.
 echo   Windows installation : !WIN_DRIVE!
 echo   Boot mode            : !BOOT_MODE!
-echo   Boot partition       : !SYS_DRIVE!
-echo   BCD store            : !BCD_PATH!
+echo   Boot target          : disk !TARGET_DISK! ID !DISK_ID! partition !SYS_PART! volume !SYS_VOL! !SYS_DRIVE!
 if "!FORCE_FRESH!"=="1" (
     echo   BCD handling         : replace with a freshly generated store
 ) else (
     echo   BCD handling         : keep a valid store, replace it only if it is damaged or missing
 )
 echo   A backup copy of the BCD is made first and restored if the rebuild fails.
+if /i "!BOOT_MODE!"=="UEFI" echo   The selected ESP is updated; firmware NVRAM entries are not created.
 if /i "!BOOT_MODE!"=="BIOS" (
     echo   The MBR boot code and the volume boot sector will be rewritten. This
     echo   replaces any other boot loader installed in the MBR, such as GRUB.
@@ -1158,14 +1290,13 @@ set "WR_ARG_31=Proceed with boot repair on this disk?"
 call :ask_yn "!WR_ARG_31!" ANS_BOOT N
 if /i not "!ANS_BOOT!"=="Y" (
     set "RES_BOOT=cancelled by user"
-    exit /b 0
+    exit /b 2
 )
 
-if defined HAVE_BOOTREC (
-    echo.
-    set "WR_ARG_32=Windows installations known to the boot manager, from bootrec /scanos:"
-    call :info "!WR_ARG_32!"
-    bootrec /scanos
+call :mount_system_partition
+if errorlevel 1 (
+    set "RES_BOOT=aborted, boot target changed or could not be verified"
+    exit /b 1
 )
 
 call :bcd_backup
@@ -1174,16 +1305,29 @@ if errorlevel 1 (
     exit /b 1
 )
 call :check_boot_partition
+if errorlevel 1 (
+    set "RES_BOOT=aborted, boot partition check did not establish a repaired filesystem"
+    exit /b 1
+)
+call :verify_targets
+if errorlevel 1 (
+    set "RES_BOOT=aborted, boot target changed during filesystem check"
+    exit /b 1
+)
 call :rebuild_bcd
 if errorlevel 1 (
     set "RES_BOOT=failed, bcdboot could not rebuild the boot files"
-    call :bootrec_fallback
+    exit /b 1
+)
+call :verify_boot
+if errorlevel 1 (
+    set "RES_BOOT=failed, new BCD did not pass verification"
+    call :restore_bcd
     exit /b 1
 )
 call :write_boot_code
-call :verify_boot
 if errorlevel 1 (
-    set "RES_BOOT=boot files written but the BCD has no Windows loader entry, check the log"
+    set "RES_BOOT=partial, BCD verified but the BIOS boot code was not verified"
     exit /b 1
 )
 set "RES_BOOT=OK, boot files rebuilt on !SYS_DRIVE! for !BOOT_MODE! boot"
@@ -1191,63 +1335,54 @@ call :info "Boot repair finished: !RES_BOOT!"
 echo.
 echo NOTE: If BitLocker is on, the next start may ask for the recovery key because
 echo the boot files changed. Have the key ready.
-if /i "!BOOT_MODE!"=="BIOS" (
-    echo NOTE: On BIOS systems the partition holding bootmgr must be marked active.
-    echo If the PC still does not boot, mark it active with diskpart.
-)
 exit /b 0
 
-rem  Settles BOOT_MODE, asking when the disk layout could not be read, and warns when the
-rem  firmware mode differs. Returns 1 when cancelled.
+rem  Reinspect rather than using cached disk/volume numbers from a prior menu operation.
 :resolve_boot_mode
-if /i "!BOOT_MODE!"=="UEFI" goto rbm_check
-if /i "!BOOT_MODE!"=="BIOS" goto rbm_check
-echo.
-echo The partition style of the Windows disk could not be determined.
-echo   U  the disk is GPT and the PC boots with UEFI
-echo   B  the disk is MBR and the PC boots with legacy BIOS
-set "RBM_IN="
-set /p "RBM_IN=Choose U, B or Q to cancel: "
-if /i "!RBM_IN!"=="U" set "BOOT_MODE=UEFI"
-if /i "!RBM_IN!"=="B" set "BOOT_MODE=BIOS"
-if /i not "!BOOT_MODE!"=="UEFI" if /i not "!BOOT_MODE!"=="BIOS" exit /b 1
-
-:rbm_check
-if /i "!FW_MODE!"=="Unknown" exit /b 0
+call :detect_environment
+if errorlevel 1 (
+    call :info "Boot target not verified."
+    exit /b 1
+)
 if /i "!FW_MODE!"=="!BOOT_MODE!" exit /b 0
-echo.
-echo WARNING: This environment started in !FW_MODE! mode but the Windows disk needs !BOOT_MODE! boot.
-echo The boot files will be written correctly, but the firmware boot entry can only
-echo be created when the recovery media is started in !BOOT_MODE! mode.
-set "WR_ARG_33=Firmware mismatch: environment is !FW_MODE!, disk needs !BOOT_MODE!"
-call :info "!WR_ARG_33!"
-exit /b 0
+call :info "Firmware mismatch: required=!BOOT_MODE! current=!FW_MODE!"
+exit /b 1
 
-rem  Copies the current BCD to a unique .bak file. Returns 1 when the copy fails.
+rem  Reserve a persistent backup directory, then copy and compare the store byte-for-byte.
 :bcd_backup
+call :verify_windows_identity
+if errorlevel 1 exit /b 1
 set "BCD_BACKUP="
+set "BCD_WAS_ABSENT="
+if exist "!BCD_PATH!\" exit /b 1
 if not exist "!BCD_PATH!" (
+    set "BCD_WAS_ABSENT=1"
     set "WR_ARG_34=No existing BCD at !BCD_PATH!, nothing to back up"
     call :info "!WR_ARG_34!"
     exit /b 0
 )
-call :unique_name "!BCD_PATH!.bak" BCD_BACKUP
+call :unique_name "!WIN_DRIVE!\repair_boot_bcd" BACKUP_DIR
 if errorlevel 1 (
     set "BCD_BACKUP="
     set "WR_ARG_35=ERROR: no free backup file name for the BCD"
     call :info "!WR_ARG_35!"
     exit /b 1
 )
-copy /y "!BCD_PATH!" "!BCD_BACKUP!" >nul 2>&1
+md "!BACKUP_DIR!" >nul 2>&1
+if errorlevel 1 exit /b 1
+set "BCD_BACKUP=!BACKUP_DIR!\BCD"
+copy /b "!BCD_PATH!" "!BCD_BACKUP!" >nul 2>&1
 if errorlevel 1 (
     set "WR_ARG_36=ERROR: could not back up the BCD to !BCD_BACKUP!"
     call :info "!WR_ARG_36!"
     exit /b 1
 )
-call :info "BCD backed up to !BCD_BACKUP!"
+fc /b "!BCD_PATH!" "!BCD_BACKUP!" >nul 2>&1
+if errorlevel 1 exit /b 1
+call :info "Verified BCD backup: !BCD_BACKUP!"
 exit /b 0
 
-rem  Runs chkdsk on a separate boot partition and offers an EFI reformat when it cannot be repaired.
+rem  Never reformat an ESP or continue after an uncertain filesystem check.
 :check_boot_partition
 if /i "!SYS_DRIVE!"=="!WIN_DRIVE!" exit /b 0
 set "WR_ARG_37=Running chkdsk on the boot partition !SYS_DRIVE!"
@@ -1255,45 +1390,19 @@ call :info "!WR_ARG_37!"
 chkdsk !SYS_DRIVE! /f
 set "RC=!errorlevel!"
 call :interpret_chkdsk !RC! RES_CHKDSK_BOOT
-if not "!RC!"=="3" exit /b 0
-if /i not "!BOOT_MODE!"=="UEFI" exit /b 0
-if /i not "!MOUNT_METHOD!"=="PART" exit /b 0
-call :offer_format_esp
-exit /b 0
-
-rem  Reformats the EFI system partition as FAT32, only after the user types FORMAT.
-:offer_format_esp
-echo.
-echo The EFI system partition has errors that chkdsk could not fix.
-echo It can be reformatted as FAT32 and the boot files rebuilt. This erases
-echo everything on that partition, including boot files of other operating
-echo systems and vendor recovery tools, but not Windows itself.
-set "WR_ARG_38=Type FORMAT to reformat the EFI system partition, or press Enter to skip"
-call :ask_typed "%WR_ARG_38%" FORMAT
-if errorlevel 1 (
-    set "WR_ARG_39=EFI system partition reformat skipped by user"
-    call :info "!WR_ARG_39!"
-    exit /b 0
-)
-call :dp_begin
-call :dp_add "select disk !TARGET_DISK!"
-call :dp_add "select partition !ESP_PART!"
-call :dp_add "format fs=fat32 quick label=System override"
-call :dp_run
-if errorlevel 1 (
-    set "WR_ARG_40=ERROR: diskpart could not format the EFI system partition"
-    call :info "!WR_ARG_40!"
-    exit /b 0
-)
-set "WR_ARG_41=EFI system partition reformatted as FAT32"
-call :info "!WR_ARG_41!"
-exit /b 0
+call :disk_check_ok
+exit /b !errorlevel!
 
 rem  Rebuilds boot files with bcdboot. The BCD is replaced only when forced, missing or
 rem  unreadable, and restored from the backup when bcdboot fails.
 :rebuild_bcd
 set "NEED_FRESH="
 set "BCD_MOVED="
+if defined BCD_WAS_ABSENT if exist "!BCD_PATH!" (
+    rem CHKDSK recovered a store that did not exist when the first backup ran.
+    call :bcd_backup
+    if errorlevel 1 exit /b 1
+)
 if "!FORCE_FRESH!"=="1" set "NEED_FRESH=1"
 if not exist "!BCD_PATH!" set "NEED_FRESH=1"
 rem A readable BCD store can be kept. An unreadable one is replaced.
@@ -1308,6 +1417,7 @@ if exist "!BCD_PATH!" (
 rem Move the old BCD aside before bcdboot writes a new store.
 if defined NEED_FRESH if exist "!BCD_PATH!" (
     call :unique_name "!BCD_PATH!.replaced" BCD_MOVED
+    if errorlevel 1 exit /b 1
     attrib -s -h -r "!BCD_PATH!" >nul 2>&1
     for %%F in ("!BCD_MOVED!") do (
         call :rename_bcd_file "%%~nxF"
@@ -1335,88 +1445,116 @@ if "!RC!"=="0" if defined BB_OK exit /b 0
 
 set "WR_ARG_45=ERROR: bcdboot did not complete successfully"
 call :info "!WR_ARG_45!"
+call :restore_bcd
+exit /b 1
+
+rem Restore from a verified independent copy, and leave the backup intact.
+:restore_bcd
+call :verify_targets
+if errorlevel 1 (
+    call :info "Rollback target changed; backup retained."
+    exit /b 1
+)
+if defined BCD_WAS_ABSENT goto preserve_partial_bcd
 if not defined BCD_BACKUP exit /b 1
 if not exist "!BCD_BACKUP!" exit /b 1
-if exist "!BCD_PATH!" (
-    attrib -s -h -r "!BCD_PATH!" >nul 2>&1
-    del /f /q "!BCD_PATH!" >nul 2>&1
-    if errorlevel 1 rem The next line reports a BCD file that is still present.
-    if exist "!BCD_PATH!" call :info "WARNING: the damaged BCD could not be deleted, overwriting it"
-)
-copy /y "!BCD_BACKUP!" "!BCD_PATH!" >nul 2>&1
+if exist "!BCD_PATH!" attrib -s -h -r "!BCD_PATH!" >nul 2>&1
+copy /b /y "!BCD_BACKUP!" "!BCD_PATH!" >nul 2>&1
 if errorlevel 1 (
     set "WR_ARG_46=ERROR: the BCD could not be restored automatically, copy !BCD_BACKUP! over"
-    set "WR_ARG_46=%WR_ARG_46% !BCD_PATH! by hand"
+    set "WR_ARG_46=!WR_ARG_46! !BCD_PATH! by hand"
     call :info "!WR_ARG_46!"
+    exit /b 1
+)
+fc /b "!BCD_BACKUP!" "!BCD_PATH!" >nul 2>&1
+if errorlevel 1 (
+    call :info "Restore verification failed. Preserve !BCD_BACKUP!."
     exit /b 1
 )
 attrib +s +h "!BCD_PATH!" >nul 2>&1
 set "WR_ARG_47=The previous BCD store was restored from !BCD_BACKUP!"
 call :info "!WR_ARG_47!"
+exit /b 0
+
+:preserve_partial_bcd
+if not exist "!BCD_PATH!" exit /b 0
+call :unique_name "!BCD_PATH!.failed" BCD_MOVED
+if errorlevel 1 goto partial_bcd_failed
+attrib -s -h -r "!BCD_PATH!" >nul 2>&1
+for %%F in ("!BCD_MOVED!") do call :rename_bcd_file "%%~nxF"
+if exist "!BCD_PATH!" goto partial_bcd_failed
+call :info "Incomplete BCD retained: !BCD_MOVED!"
+exit /b 0
+
+:partial_bcd_failed
+call :info "Incomplete BCD remains: !BCD_PATH!"
 exit /b 1
 
-rem  BIOS only. UEFI systems have no MBR boot code, and bootrec /fixboot fails
-rem  with Access is denied on GPT disks.
+rem BIOS only; bootsect targets the verified volume and its physical disk.
 :write_boot_code
 if /i not "!BOOT_MODE!"=="BIOS" exit /b 0
+call :verify_targets
+if errorlevel 1 exit /b 1
 rem bootsect is present, so write the volume boot sector and the MBR.
 if defined HAVE_BOOTSECT (
-    set "WR_ARG_48=Running bootsect /nt60 !SYS_DRIVE! /force to write the volume boot sector"
-    call :info "!WR_ARG_48!"
-    bootsect /nt60 !SYS_DRIVE! /force
-    set "RC1=!errorlevel!"
     set "WR_ARG_49=Running bootsect /nt60 !SYS_DRIVE! /force /mbr to write the master boot record"
     call :info "!WR_ARG_49!"
-    bootsect /nt60 !SYS_DRIVE! /force /mbr
+    "!HAVE_BOOTSECT!" /nt60 !SYS_DRIVE! /force /mbr
     set "RC2=!errorlevel!"
-    set "WR_ARG_50=bootsect exit codes: boot sector !RC1!, MBR !RC2!"
+    set "WR_ARG_50=bootsect exit code !RC2!"
     call :info "!WR_ARG_50!"
-    if "!RC1!"=="0" if "!RC2!"=="0" exit /b 0
-    set "WR_ARG_51=bootsect reported a problem, trying bootrec as well"
-    call :info "!WR_ARG_51!"
+    if "!RC2!"=="0" exit /b 0
+    exit /b 1
 )
-if defined HAVE_BOOTREC (
-    call :info "Running bootrec /fixmbr and /fixboot"
-    bootrec /fixmbr
-    bootrec /fixboot
-    exit /b 0
-)
-set "WR_ARG_52=WARNING: neither bootsect nor bootrec is available, MBR boot code was not written"
+set "WR_ARG_52=WARNING: bootsect unavailable, MBR boot code was not written"
 call :info "!WR_ARG_52!"
-exit /b 0
+exit /b 1
 
 rem  Lists the Windows loader entries. Returns 1 when the BCD is unreadable or has no winload entry.
 :verify_boot
 bcdedit /store "!BCD_PATH!" /enum {bootmgr} >nul 2>&1
 if errorlevel 1 exit /b 1
 bcdedit /store "!BCD_PATH!" /enum osloader > "%WORKDIR%\bcd_osloader.txt" 2>&1
+if errorlevel 1 exit /b 1
 echo.
 echo Windows loader entries now in the BCD:
 cmd /c type "%WORKDIR%\bcd_osloader.txt"
 >>"%LOGFILE%" type "%WORKDIR%\bcd_osloader.txt"
-cmd /c findstr /i /c:"winload" "%WORKDIR%\bcd_osloader.txt" >nul 2>&1
+rem Check the default entry, not a path or text from some other loader.
+bcdedit /store "!BCD_PATH!" /enum {default} > "%WORKDIR%\bcd_default.txt" 2>&1
 if errorlevel 1 exit /b 1
-exit /b 0
+call :verify_default_loader
+exit /b !errorlevel!
 
-rem  bootrec /rebuildbcd asks Yes, No or All for each installation it finds, so
-rem  it must run with a visible console and is only offered as a last resort.
-:bootrec_fallback
-if not defined HAVE_BOOTREC exit /b 0
-echo.
-echo bcdboot failed. As a last resort bootrec /rebuildbcd can be run. It is
-echo interactive: answer Y or A when it asks to add the Windows installation.
-set "WR_ARG_53=Run bootrec /rebuildbcd now?"
-call :ask_yn "!WR_ARG_53!" ANS_REBUILD N
-if /i not "!ANS_REBUILD!"=="Y" exit /b 0
-bootrec /rebuildbcd
-call :info "bootrec /rebuildbcd exit code !errorlevel!"
+rem Both the loader executable and its Windows image must reside on the selected volume.
+:verify_default_loader
+set "LOADER_EXT=efi"
+if "!BOOT_MODE!"=="BIOS" set "LOADER_EXT=exe"
+set "LOADER_PATH="
+set "LOADER_DEVICE="
+set "LOADER_OS="
+for /f "tokens=1,2 delims= " %%A in ('type "%WORKDIR%\bcd_default.txt"') do (
+    if /i "%%A"=="path" set "LOADER_PATH=%%B"
+    if /i "%%A"=="device" set "LOADER_DEVICE=%%B"
+    if /i "%%A"=="osdevice" set "LOADER_OS=%%B"
+)
+if /i not "!LOADER_PATH!"=="\Windows\system32\winload.!LOADER_EXT!" exit /b 1
+if /i not "!LOADER_DEVICE!"=="partition=!WIN_DRIVE!" exit /b 1
+if /i not "!LOADER_OS!"=="partition=!WIN_DRIVE!" exit /b 1
 exit /b 0
 
 rem ============================================================================
 rem  4  MEMORY DIAGNOSTIC
-rem  call :run_memdiag Y   skips the confirmation prompt
 rem ============================================================================
 :run_memdiag
+call :memdiag_operation
+set "OP_RC=!errorlevel!"
+call :unmount_system_partition
+if errorlevel 1 exit /b 1
+exit /b !OP_RC!
+
+rem Schedule the offline diagnostic only after confirming the resolved boot target.
+:memdiag_operation
 echo.
 echo ===== MEMORY DIAGNOSTIC =====
 set "RES_MEM=not run"
@@ -1424,6 +1562,13 @@ call :resolve_boot_mode
 if errorlevel 1 (
     set "RES_MEM=skipped, boot mode could not be determined"
     exit /b 1
+)
+echo Windows !WIN_DRIVE!, boot disk !TARGET_DISK! ID !DISK_ID!, partition !SYS_PART!, volume !SYS_VOL!.
+set "MEM_PROMPT=Schedule the memory diagnostic for the next boot on this target?"
+call :ask_yn "!MEM_PROMPT!" ANS_MEM N
+if /i not "!ANS_MEM!"=="Y" (
+    set "RES_MEM=cancelled by user"
+    exit /b 2
 )
 call :mount_system_partition
 if errorlevel 1 (
@@ -1435,34 +1580,48 @@ if not exist "!BCD_PATH!" (
     call :info "!RES_MEM!"
     exit /b 1
 )
-bcdedit /store "!BCD_PATH!" /enum {memdiag} >nul 2>&1
+call :check_memdiag_entry
 if errorlevel 1 (
     set "RES_MEM=skipped, no memory diagnostic entry in the BCD, run boot repair first"
     call :info "!RES_MEM!"
     exit /b 1
 )
-rem Ask before scheduling the memory test unless the caller already confirmed.
-if /i not "%~1"=="Y" (
-    echo.
-    echo The next start of this PC will run Windows Memory Diagnostic before Windows.
-    echo The standard test takes 10 to 30 minutes and can be cancelled with Esc.
-    set "WR_ARG_54=Schedule the memory diagnostic for the next boot?"
-    call :ask_yn "!WR_ARG_54!" ANS_MEM N
-    if /i not "!ANS_MEM!"=="Y" (
-        set "RES_MEM=cancelled by user"
-        exit /b 0
-    )
+call :bcd_backup
+if errorlevel 1 (
+    set "RES_MEM=aborted, the BCD backup failed"
+    exit /b 1
 )
+call :schedule_memdiag
+exit /b !errorlevel!
+
+rem Confirm that the selected offline store contains the diagnostic entry.
+:check_memdiag_entry
+bcdedit /store "!BCD_PATH!" /enum {memdiag} >nul 2>&1
+exit /b !errorlevel!
+
+rem Write and verify the one-time boot sequence only after consent and backup.
+:schedule_memdiag
 bcdedit /store "!BCD_PATH!" /bootsequence {memdiag}
 set "RC=!errorlevel!"
 if not "!RC!"=="0" (
     set "RES_MEM=failed, bcdedit exit code !RC!"
     call :info "!RES_MEM!"
+    call :restore_bcd
     exit /b 1
 )
+bcdedit /store "!BCD_PATH!" /enum {bootmgr} > "%WORKDIR%\bcd_bootmgr.txt" 2>&1
+if errorlevel 1 goto memdiag_unverified
+cmd /c findstr /i /r /c:"^bootsequence  *{memdiag} *$" "%WORKDIR%\bcd_bootmgr.txt" >nul
+if errorlevel 1 goto memdiag_unverified
 set "RES_MEM=scheduled for the next boot only, results appear in Event Viewer afterwards"
 call :info "Memory diagnostic scheduled in !BCD_PATH!"
 exit /b 0
+
+:memdiag_unverified
+set "RES_MEM=failed, could not verify the one-time boot sequence"
+call :info "!RES_MEM!"
+call :restore_bcd
+exit /b 1
 
 rem Subroutine :note_missing. Appends one required tool name that is not on PATH.
 :note_missing
@@ -1510,14 +1669,6 @@ if exist "%~1:/sources\install.esd" (
 )
 exit /b 0
 
-rem Subroutine :an_tries_left. Returns 1 when a numeric prompt has been rejected too often.
-:an_tries_left
-if %AN_TRIES% GTR %PROMPT_TRY_LIMIT% (
-    echo Too many invalid entries.
-    exit /b 1
-)
-exit /b 0
-
 rem Subroutine :dw_tries_left. Returns 1 when the Windows pick list has been rejected too often.
 :dw_tries_left
 if %DW_TRIES% GTR %PROMPT_TRY_LIMIT% (
@@ -1548,42 +1699,57 @@ rem ============================================================================
 rem  CLEANUP AND LOG COPY
 rem ============================================================================
 :cleanup
-call :save_logs
 call :unmount_system_partition
+if errorlevel 1 set "SESSION_RC=1"
+call :save_logs
 exit /b 0
 
 rem  Copies the working logs to the Windows drive so they outlive the recovery RAM disk.
 :save_logs
 set "LOG_SAVED_TO="
 if not defined WIN_DRIVE exit /b 0
+call :verify_windows_identity
+if errorlevel 1 (
+    call :info "Log destination unverified."
+    set "SESSION_RC=1"
+    exit /b 1
+)
 set "LOG_ROOT=!WIN_DRIVE!\repair_boot_logs"
 if not exist "!LOG_ROOT!\" md "!LOG_ROOT!" >nul 2>&1
 if not exist "!LOG_ROOT!\" (
     set "WR_ARG_55=WARNING: could not create !LOG_ROOT!, the logs stay on the RAM disk only"
     call :info "!WR_ARG_55!"
-    exit /b 0
+    set "SESSION_RC=1"
+    exit /b 1
 )
 set "LOG_RUN="
 call :unique_name "!LOG_ROOT!\run" LOG_RUN
 if not defined LOG_RUN (
     set "WR_ARG_56=WARNING: no free log folder name under !LOG_ROOT!"
     call :info "!WR_ARG_56!"
-    exit /b 0
+    set "SESSION_RC=1"
+    exit /b 1
 )
 md "!LOG_RUN!" >nul 2>&1
-if not exist "!LOG_RUN!\" (
+if errorlevel 1 (
     set "WR_ARG_57=WARNING: could not create !LOG_RUN!, the logs stay on the RAM disk only"
     call :info "!WR_ARG_57!"
-    exit /b 0
+    set "SESSION_RC=1"
+    exit /b 1
 )
 copy /y "%WORKDIR%\*.log" "!LOG_RUN!\" >nul 2>&1
 if errorlevel 1 (
     set "WR_ARG_58=WARNING: could not copy the log files to !LOG_RUN!"
     call :info "!WR_ARG_58!"
-    exit /b 0
+    set "SESSION_RC=1"
+    exit /b 1
 )
 copy /y "%WORKDIR%\*.txt" "!LOG_RUN!\" >nul 2>&1
-if errorlevel 1 call :info "WARNING: could not copy the diskpart and DISM text files to !LOG_RUN!"
+if errorlevel 1 (
+    call :info "Incomplete diagnostics: !LOG_RUN!"
+    set "SESSION_RC=1"
+    exit /b 1
+)
 set "LOG_SAVED_TO=!LOG_RUN!"
 exit /b 0
 
@@ -1594,7 +1760,6 @@ goto finish
 
 rem ============================================================================
 rem  EXIT POINTS, reached with goto and never with call
-rem  They sit last so the endlocal in :finish is the final statement in the file.
 rem ============================================================================
 :finish
 echo.
@@ -1613,8 +1778,7 @@ echo   Working log  : %LOGFILE%
 echo.
 echo Close this window and choose Continue to start Windows, or type
 echo wpeutil reboot to restart now.
-endlocal
-exit /b 0
+exit /b !SESSION_RC!
 
 :usage
 echo repair_boot.cmd v3.0 - Windows Recovery Environment repair helper
@@ -1623,5 +1787,6 @@ echo Usage: run it from Windows RE or Windows PE command prompt, no arguments.
 echo   repair_boot.cmd
 echo.
 echo It offers chkdsk, DISM with SFC, boot file repair with bcdboot, and a
-echo memory diagnostic. Every destructive step asks for confirmation first.
+echo memory diagnostic. Selecting a disk or system-file repair starts that workflow.
+echo Boot writes require a separate confirmation showing the target disk and partition.
 exit /b 0

@@ -1,4 +1,4 @@
-# Shared by WindowsRescue.Tests.ps1. Dot-source this inside a Pester BeforeAll.
+# Shared by the Pester suites; discovery functions do not execute batch files.
 
 function Get-RescueRoot {
     [CmdletBinding()]
@@ -31,18 +31,25 @@ function Get-EmbeddedCommandText {
         [string]$CommandPath
     )
 
-    $text = [System.IO.File]::ReadAllText($CommandPath)
+    # A decoded PowerShell program may itself contain '-Command'. Only the
+    # batch launcher is part of the inline-command inventory.
+    $text = ([System.IO.File]::ReadAllText($CommandPath) -split '(?im)^:(?:write_ps1|OPTWIN_PAYLOAD)\s*$', 2)[0]
     $results = New-Object System.Collections.Generic.List[string]
-    $marker = '-Command "'
+    $marker = [regex]'(?i)(?<!\S)-(?:Command|c)\b[ \t]*'
     $quote = '"'
     $backslash = '\'
     $start = 0
-    while (($index = $text.IndexOf($marker, $start, [System.StringComparison]::Ordinal)) -ge 0) {
-        $cursor = $index + $marker.Length
+    while (($match = $marker.Match($text, $start)).Success) {
+        $cursor = $match.Index + $match.Length
+        if ($cursor -ge $text.Length -or $text[$cursor] -ne $quote) {
+            throw "Unquoted inline -Command in $CommandPath; cannot compare its mirror."
+        }
+        $cursor++
         $builder = New-Object System.Text.StringBuilder
         $closed = $false
         while ($cursor -lt $text.Length) {
             $char = $text[$cursor]
+            if ($char -in "`r", "`n") { break }
             $escapedQuote = $char -eq $backslash -and ($cursor + 1) -lt $text.Length -and $text[$cursor + 1] -eq $quote
             if ($escapedQuote) {
                 [void]$builder.Append($quote)
@@ -63,6 +70,94 @@ function Get-EmbeddedCommandText {
         $start = $cursor + 1
     }
     return @($results.ToArray())
+}
+
+function Get-RescuePayloadPair {
+    param([string]$Root = (Get-RescueRoot))
+    # Discover from both directions. Removing an extraction gate or introducing
+    # a decoded file without a standalone launcher must not shrink coverage.
+    $inventory = @{}
+    foreach ($cmd in Get-ChildItem -LiteralPath $Root -File -Recurse -Filter '*.cmd') {
+        $text = [IO.File]::ReadAllText($cmd.FullName)
+        if ($text -notmatch '(?im)^:(?:write_ps1|OPTWIN_PAYLOAD)\s*$|WINDOWSRESCUE_EXTRACT') { continue }
+        $relative = $cmd.FullName.Substring($Root.Length + 1)
+        $inventory[$relative] = $true
+    }
+    $sources = @(Get-ChildItem (Join-Path $Root 'powershell') -Recurse -File -Filter '*.ps1')
+    $sources += @(Get-ChildItem (Join-Path $Root 'Misc') -Recurse -File -Filter '*.ps1' |
+        Where-Object { $_.FullName -ne (Join-Path $Root 'Misc\Invoke-SpeechMessage.ps1') })
+    foreach ($source in $sources) {
+        $relative = $source.FullName.Substring($Root.Length + 1) -replace '^powershell\\', ''
+        $inventory[[IO.Path]::ChangeExtension($relative, '.cmd')] = $true
+    }
+    foreach ($relative in $inventory.Keys | Sort-Object) {
+        $ps1 = [IO.Path]::ChangeExtension($relative, '.ps1')
+        if ($relative -notlike 'Misc\*') { $ps1 = Join-Path 'powershell' $ps1 }
+        @{ Name = $relative; Command = Join-Path $Root $relative; Copy = Join-Path $Root $ps1 }
+    }
+}
+
+function Assert-RescueExtractionBranch {
+    param([Parameter(Mandatory)][string]$Text)
+    $text = $Text.Replace("`r`n", "`n")
+    if ($text -match '(?m)^:OPTWIN_PAYLOAD$') {
+        # Pin ONLY the reviewed launcher (including option dispatch and the
+        # extraction exit before ScriptBlock.Create), not the large payload.
+        $parts = [regex]::Split($text, '(?m)^:OPTWIN_PAYLOAD\n')
+        if ($parts.Count -ne 2) { throw 'Ambiguous optimizer payload label.' }
+        $sha = [Security.Cryptography.SHA256]::Create()
+        try { $digest = [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($parts[0]))) }
+        finally { $sha.Dispose() }
+        if ($digest -ne '3F-EE-AB-35-83-06-7E-F0-74-D8-BA-E3-50-19-5C-A3-19-4E-CB-97-54-C2-69-AF-C8-C5-7B-DD-CD-F4-DE-1F') {
+            throw 'Unreviewed optimizer extraction dispatcher; refusing to run it.'
+        }
+        return
+    }
+    $gate = 'if defined WINDOWSRESCUE_EXTRACT goto :extract'
+    $parts = [regex]::Split($text, "(?m)^$gate`$")
+    if ($parts.Count -ne 2) { throw 'Missing or ambiguous extraction gate.' }
+    # These are the only paths reachable with no arguments. Match the entire
+    # prologue; a matching gate somewhere after a repair is not sufficient.
+    $prefix = $parts[0] -replace '(?m)^rem [\w .,;:/-]+\n|^\n', ''
+    $setup = '@echo off\nsetlocal EnableExtensions DisableDelayedExpansion\n(?:set "ERRORLEVEL="\n)?set "NODEFAULTCURRENTDIRECTORYINEXEPATH=1"\ncd /d "%SystemRoot%\\System32" \|\| exit /b 1\n'
+    $levels = '(?:(?:if /i "%~1"=="(?<level>quick|mid|max)" \(\n    set "WR_LEVEL=\k<level>"\n    goto :consume_level\n\)\n)+goto :options\n:consume_level\nshift /1\n)?'
+    $options = 'set "WR_LEVEL=(?:quick|mid)?"\n' + $levels + ':options\nif not "%~2"=="" exit /b 2\nif not \[%2\]==\[\] exit /b 2\n(?:if /i "%~1"=="(?:/dryrun|-DryRun|-WhatIf)" goto :preview\n)+if not "%~1"=="" exit /b 2\nif not \[%1\]==\[\] exit /b 2\n'
+    if ($prefix -cnotmatch ('\A' + $setup + '(?:' + $options + ')?\z')) { throw 'Unreviewed commands before extraction gate.' }
+    foreach ($label in ':extract', ':write_ps1') {
+        if ([regex]::Matches($text, "(?im)^[ \t]*$label\b").Count -ne 1) { throw "Ambiguous extraction label $label." }
+    }
+    $writer = $text.Substring($text.IndexOf("`n:extract`n", [StringComparison]::Ordinal) + 1)
+    $layout = '\A:extract\nrem The extraction gate requires this caller-supplied path\.\nrem LINT:IGNORE E006\nset "WR_PS1=%WINDOWSRESCUE_EXTRACT%"\n(?:goto :write_ps1\n)?\n*rem Write the embedded PowerShell script to WR_PS1 and return its write status\.\n:write_ps1\n\(\n(?<body>[\s\S]+?)\n\) > "%WR_PS1%"(?: \|\| exit /b 1)?\n(?:if errorlevel 1 exit /b 1\n)?(?:if not exist "%WR_PS1%" exit /b 1\n)?(?:rem The extraction writer must return without prompting\.\nrem LINT:IGNORE W014\n)?exit /b 0\n?\z'
+    if ($writer -cnotmatch $layout) { throw 'Unreviewed extraction writer or exit.' }
+    foreach ($line in $Matches.body.Split("`n")) {
+        # A standalone, exact directive emits no bytes and has no cmd metacharacters.
+        if ($line -cmatch '\Arem LINT:IGNORE (?:S003|S019|SEC010|P002)\z') { continue }
+        # Check escapes in pairs. A plain ampersand, pipe, percent expansion,
+        # closing parenthesis or trailing caret could execute more than echo.
+        if ($line -cnotmatch '^echo\((?:\^[\^()"&<>|]|%%|[^%\^()"&<>|\x00-\x08\x0a-\x1f])*\z') {
+            throw "Unsafe extraction writer line: $line"
+        }
+    }
+}
+
+function Invoke-RescueTestProcess {
+    param([string]$File, [string]$Arguments, [string]$Directory, [hashtable]$Environment = @{})
+    $process = [Diagnostics.Process]::new()
+    try {
+        $info = $process.StartInfo
+        $info.FileName = $File
+        $info.Arguments = $Arguments
+        $info.WorkingDirectory = $Directory
+        $info.UseShellExecute = $false
+        $info.CreateNoWindow = $true
+        $info.RedirectStandardInput = $true
+        foreach ($key in $Environment.Keys) { $info.EnvironmentVariables[$key] = $Environment[$key] }
+        [void]$process.Start()
+        $process.StandardInput.Close()
+        if (-not $process.WaitForExit(15000)) { $process.Kill(); throw "Timeout running $File" }
+        return $process.ExitCode
+    }
+    finally { $process.Dispose() }
 }
 
 function Import-RescueScriptFunction {
@@ -159,8 +254,11 @@ function Invoke-RescueInline {
     )
 
     $text = [System.IO.File]::ReadAllText($Path)
-    $text = $text.Replace('exit $LASTEXITCODE', 'return $LASTEXITCODE')
-    $text = [regex]::Replace($text, '(?<![\w-])exit\s+(\d+)', 'return $1')
+    $ast = [scriptblock]::Create($text).Ast
+    $exits = $ast.FindAll({ param($n) $n -is [Management.Automation.Language.ExitStatementAst] }, $true)
+    foreach ($node in ($exits | Sort-Object { $_.Extent.StartOffset } -Descending)) {
+        $text = $text.Remove($node.Extent.StartOffset, 4).Insert($node.Extent.StartOffset, 'return')
+    }
     $name = 'RescueInline_' + [guid]::NewGuid().ToString('N')
     $combined = @(
         $Prelude.ToString()

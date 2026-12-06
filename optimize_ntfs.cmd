@@ -2,7 +2,18 @@
 rem Purpose: show and set NTFS behavior values.
 
 setlocal EnableExtensions DisableDelayedExpansion
-set /a PROMPT_TRY_LIMIT=20
+set "ERRORLEVEL="
+if not "%~2"=="" exit /b 2
+rem Bracket form rejects a quoted-empty argument that the tilde modifier strips.
+rem LINT:IGNORE SEC014
+if not [%2]==[] exit /b 2
+if /i "%~1"=="/dryrun" goto :preview
+if /i "%~1"=="-DryRun" goto :preview
+if /i "%~1"=="-WhatIf" goto :preview
+if not "%~1"=="" exit /b 2
+rem Bracket form rejects a quoted-empty argument that the tilde modifier strips.
+rem LINT:IGNORE SEC014
+if not [%1]==[] exit /b 2
 set "NODEFAULTCURRENTDIRECTORYINEXEPATH=1"
 cd /d "%SystemRoot%\System32" >nul 2>&1
 if errorlevel 1 (
@@ -22,30 +33,22 @@ exit /b 1
 set "FAILED=0"
 echo Current NTFS behavior:
 fsutil behavior query memoryusage
+if errorlevel 1 exit /b 1
 fsutil behavior query mftzone
+if errorlevel 1 exit /b 1
 fsutil behavior query disable8dot3
+if errorlevel 1 exit /b 1
 echo.
 echo Enter Q at any prompt to stop. Settings already written stay written.
 echo.
 echo NTFS memory usage:
-echo   0  system default
-echo   1  balanced
-echo   2  high memory, for a computer with 16 GB of RAM or more
-
-set /a MEM_TRIES=0
-
-:mem_prompt
-set /p "memchoice=Enter 0, 1, 2, or Q: "
-if /I "%memchoice%"=="Q" goto :quit
-if not "%memchoice%"=="0" if not "%memchoice%"=="1" if not "%memchoice%"=="2" (
-    rem Reject an answer that is not 0, 1, or 2.
-    echo Enter 0, 1, 2, or Q.
-    set /a MEM_TRIES+=1
-    call :mem_tries_left
-    if errorlevel 1 goto :prompt_exhausted
-    goto :mem_prompt
-)
-fsutil behavior set memoryusage "%memchoice%"
+echo   1  default
+echo   2  increase NTFS memory usage
+"%SystemRoot%\System32\choice.exe" /C 12Q /M "NTFS memory usage"
+set "MEMCHOICE=%errorlevel%"
+if "%MEMCHOICE%"=="3" goto :quit
+if not "%MEMCHOICE%"=="1" if not "%MEMCHOICE%"=="2" exit /b 1
+fsutil behavior set memoryusage "%MEMCHOICE%"
 if errorlevel 1 (
     echo ERROR: Could not set memory usage.
     set "FAILED=1"
@@ -53,25 +56,13 @@ if errorlevel 1 (
 
 echo.
 echo MFT zone reservation:
-echo   1  about 12.5 percent
-echo   2  about 25 percent
-echo   3  about 37.5 percent
-echo   4  about 50 percent
-
-set /a MFT_TRIES=0
-
-:mft_prompt
-set /p "mftchoice=Enter 1, 2, 3, 4, or Q: "
-if /I "%mftchoice%"=="Q" goto :quit
-if not "%mftchoice%"=="1" if not "%mftchoice%"=="2" if not "%mftchoice%"=="3" if not "%mftchoice%"=="4" (
-    rem Reject an answer that is not 1, 2, 3, or 4.
-    echo Enter 1, 2, 3, 4, or Q.
-    set /a MFT_TRIES+=1
-    call :mft_tries_left
-    if errorlevel 1 goto :prompt_exhausted
-    goto :mft_prompt
-)
-fsutil behavior set mftzone "%mftchoice%"
+echo Choose reservation level 1, 2, 3 or 4; higher levels reserve more space.
+"%SystemRoot%\System32\choice.exe" /C 1234Q /M "MFT zone level"
+set "MFTCHOICE=%errorlevel%"
+if "%MFTCHOICE%"=="5" goto :quit
+if %MFTCHOICE% LSS 1 exit /b 1
+if %MFTCHOICE% GTR 4 exit /b 1
+fsutil behavior set mftzone "%MFTCHOICE%"
 if errorlevel 1 (
     echo ERROR: Could not set the MFT zone.
     set "FAILED=1"
@@ -81,23 +72,16 @@ echo.
 echo Short 8.3 file names:
 echo   0  create them on all volumes
 echo   1  do not create them on any volume
-echo   2  do not create them on the system volume
+echo   2  use the setting on each volume
 echo   3  do not create them except on the system volume
 
-set /a DOT3_TRIES=0
-
-:dot3_prompt
-set /p "dot3choice=Enter 0, 1, 2, 3, or Q: "
-if /I "%dot3choice%"=="Q" goto :quit
-if not "%dot3choice%"=="0" if not "%dot3choice%"=="1" if not "%dot3choice%"=="2" if not "%dot3choice%"=="3" (
-    rem Reject an answer that is not 0, 1, 2, or 3.
-    echo Enter 0, 1, 2, 3, or Q.
-    set /a DOT3_TRIES+=1
-    call :dot3_tries_left
-    if errorlevel 1 goto :prompt_exhausted
-    goto :dot3_prompt
-)
-fsutil behavior set disable8dot3 "%dot3choice%"
+"%SystemRoot%\System32\choice.exe" /C 0123Q /M "Short name creation mode"
+set "DOT3CHOICE=%errorlevel%"
+if "%DOT3CHOICE%"=="5" goto :quit
+if %DOT3CHOICE% LSS 1 exit /b 1
+if %DOT3CHOICE% GTR 4 exit /b 1
+set /a DOT3CHOICE-=1
+fsutil behavior set disable8dot3 "%DOT3CHOICE%"
 if errorlevel 1 (
     echo ERROR: Could not set 8.3 name creation.
     set "FAILED=1"
@@ -110,13 +94,19 @@ if "%FAILED%"=="1" (
 )
 echo.
 echo The new NTFS settings are used after a restart.
-"%SystemRoot%\System32\choice.exe" /C YN /M "Restart in 30 seconds? shutdown.exe /a cancels it"
-if errorlevel 2 (
+"%SystemRoot%\System32\choice.exe" /C YN /M "Restart now without forcing apps closed? Choose N to restart later"
+set "RC=%errorlevel%"
+rem Restart only when choice returns Y; treat unexpected choice codes as failure.
+if not "%RC%"=="1" (
+    if not "%RC%"=="0" if not "%RC%"=="2" (
+        echo ERROR: Restart prompt failed with code %RC%. No restart requested.
+        exit /b 1
+    )
     echo Restart skipped. Restart Windows before relying on the new settings.
     call :pause_end
     exit /b 0
 )
-"%SystemRoot%\System32\shutdown.exe" /r /t 30 /c "WindowsRescue is restarting to apply NTFS settings. Run shutdown.exe /a to cancel."
+"%SystemRoot%\System32\shutdown.exe" /r /t 0 /c "WindowsRescue is restarting to apply NTFS settings."
 set "RC=%ERRORLEVEL%"
 if not "%RC%"=="0" (
     echo ERROR: Could not schedule the restart. Exit code %RC%.
@@ -125,28 +115,13 @@ if not "%RC%"=="0" (
 )
 exit /b 0
 
-:prompt_exhausted
-echo Too many invalid entries.
-goto :quit
-
 :quit
 echo Stopped. No restart was scheduled.
 call :pause_end
-exit /b 0
+exit /b %FAILED%
 
-rem Subroutine :mem_tries_left. Returns 1 after too many rejected memory-usage answers.
-:mem_tries_left
-if %MEM_TRIES% GTR %PROMPT_TRY_LIMIT% exit /b 1
-exit /b 0
-
-rem Subroutine :mft_tries_left. Returns 1 after too many rejected MFT-zone answers.
-:mft_tries_left
-if %MFT_TRIES% GTR %PROMPT_TRY_LIMIT% exit /b 1
-exit /b 0
-
-rem Subroutine :dot3_tries_left. Returns 1 after too many rejected 8.3-name answers.
-:dot3_tries_left
-if %DOT3_TRIES% GTR %PROMPT_TRY_LIMIT% exit /b 1
+:preview
+echo Dry run: show NTFS settings and prompt for memory, MFT zone, and short names. No settings or restart requested.
 exit /b 0
 
 rem Subroutine :pause_end.

@@ -1,1 +1,1 @@
-if ((Get-CimInstance -ClassName Win32_ComputerSystem).PartOfDomain) { exit 2 } else { exit 0 }
+try { $joined = (Get-CimInstance -ClassName Win32_ComputerSystem -ErrorAction Stop).PartOfDomain; if ($null -eq $joined) { throw 'Unknown domain membership.' }; if ($joined) { exit 2 }; exit 0 } catch { Write-Output $_.Exception.Message; exit 1 }

@@ -1,150 +1,190 @@
 @echo off
 rem Purpose: refresh trust lists and repair certificate private-key links.
-
 setlocal EnableExtensions DisableDelayedExpansion
+set "ERRORLEVEL="
 set "NODEFAULTCURRENTDIRECTORYINEXEPATH=1"
-cd /d "%SystemRoot%\System32" >nul 2>&1
-if errorlevel 1 (
-    echo ERROR: Could not change to %SystemRoot%\System32.
-    exit /b 1
-)
-
-if defined WINDOWSRESCUE_EXTRACT goto :admin_ok
-fltmc >nul 2>&1
+cd /d "%SystemRoot%\System32" || exit /b 1
+if defined WINDOWSRESCUE_EXTRACT goto :extract
+"%SystemRoot%\System32\fltmc.exe" >nul 2>&1
 if not errorlevel 1 goto :admin_ok
-net session >nul 2>&1
+"%SystemRoot%\System32\net.exe" session >nul 2>&1
 if not errorlevel 1 goto :admin_ok
-echo This script requires administrator privileges.
-echo Right-click it and select "Run as administrator".
-call :pause_end
+echo ERROR: Administrator privileges required.
 exit /b 1
 
 :admin_ok
+rem Never execute an elevated helper from %TEMP%.
+set "WR_BASE=%SystemRoot%\Logs"
 
-
-if not defined WINDOWSRESCUE_EXTRACT set "WINDOWSRESCUE_EXTRACT="
-    set "WR_RAND=%RANDOM%"
-    set "WR_PS1=%TEMP%\windowsrescue_certs_%WR_RAND%_%RANDOM%.ps1"
-    if defined WINDOWSRESCUE_EXTRACT set "WR_PS1=%WINDOWSRESCUE_EXTRACT%"
+:stage
+set "WR_DIR=%WR_BASE%\WindowsRescue_stage_%RANDOM%_%RANDOM%"
+md "%WR_DIR%" || exit /b 1
+set "WR_PS1=%WR_DIR%\run.ps1"
 call :write_ps1
-if errorlevel 1 exit /b 1
-if defined WINDOWSRESCUE_EXTRACT exit /b 0
-
+if errorlevel 1 goto :failed_write
 "%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File "%WR_PS1%"
 set "RC=%ERRORLEVEL%"
-del /f /q "%WR_PS1%" >nul 2>&1
-if errorlevel 1 echo Warning: the previous command failed.
-call :pause_end
+goto :cleanup
+
+:failed_write
+set "RC=1"
+
+:cleanup
+if exist "%WR_PS1%" del /f /q "%WR_PS1%"
+rd "%WR_DIR%" || exit /b 1
 exit /b %RC%
 
-rem Subroutine :write_ps1.
+:extract
+rem The extraction gate requires this caller-supplied path.
+rem LINT:IGNORE E006
+set "WR_PS1=%WINDOWSRESCUE_EXTRACT%"
+goto :write_ps1
+
+rem Write the embedded PowerShell script to WR_PS1 and return its write status.
 :write_ps1
 (
-echo(# Refresh the certificate trust lists from Windows Update and repair private-key&rem a >
-echo(# links in the local computer Personal store. certutil verbs are used with the&rem b >
-echo(# arguments documented by Microsoft.&rem c >
-echo($ErrorActionPreference = 'Stop'&rem d >
-echo(&rem e >
-echo(function Write-RescueLog {&rem f >
-echo(    param^([string]$Level, [string]$Message^)&rem g >
-echo(    $line = '{0} [{1}] {2}' -f ^(Get-Date -Format 'yyyy-MM-dd HH:mm:ss'^), $Level, $Message&rem h >
-echo(    Write-Host $line&rem i >
-echo(    if ^($script:RescueLog^) {&rem j >
-echo(        Add-Content -LiteralPath $script:RescueLog -Value $line -Encoding UTF8&rem k >
-echo(    }&rem l >
-echo(}&rem m >
-echo(&rem n >
-echo(function Invoke-Certutil {&rem o >
-echo(    param^([Parameter^(Mandatory^)][string[]]$Arguments^)&rem p >
-echo(    $certutil = Join-Path $env:SystemRoot 'System32\certutil.exe'&rem q >
-echo(    Write-RescueLog -Level 'INFO' -Message ^(^"certutil {0}^" -f ^($Arguments -join ' '^)^)&rem r >
-echo(    ^& $certutil @Arguments&rem s >
-echo(    $code = $LASTEXITCODE&rem t >
-echo(    if ^($code -ne 0^) {&rem u >
-echo(        throw ^(^"certutil {0} failed with exit code {1}.^" -f ^($Arguments -join ' '^), $code^)&rem v >
-echo(    }&rem w >
-echo(}&rem x >
-echo(&rem y >
-echo($dir = Join-Path $env:SystemRoot 'Logs\WindowsRescue'&rem z >
-echo(if ^(-not ^(Test-Path -LiteralPath $dir^)^) {&rem aa >
-echo(    New-Item -ItemType Directory -Path $dir -Force ^| Out-Null&rem ab >
-echo(}&rem ac >
-echo($script:RescueLog = Join-Path $dir ^('certificates_{0}.log' -f ^(Get-Date -Format 'yyyyMMdd_HHmmss'^)^)&rem ad >
-echo($work = Join-Path $env:TEMP ^('windowsrescue_certs_{0}' -f [guid]::NewGuid^(^).ToString^('N'^)^)&rem ae >
-echo(New-Item -ItemType Directory -Path $work ^| Out-Null&rem af >
-echo($failed = $false&rem ag >
-echo(try {&rem ah >
-echo(    try {&rem ai >
-echo(        Invoke-Certutil -Arguments @^('-syncWithWU', $work^)&rem aj >
-echo(    }&rem ak >
-echo(    catch {&rem al >
-echo(        $failed = $true&rem am >
-echo(        Write-RescueLog -Level 'ERROR' -Message $_.Exception.Message&rem an >
-echo(    }&rem ao >
-echo(    $sst = Join-Path $work 'authroot.sst'&rem ap >
-echo(    try {&rem aq >
-echo(        Invoke-Certutil -Arguments @^('-generateSSTFromWU', $sst^)&rem ar >
-echo(    }&rem as >
-echo(    catch {&rem at >
-echo(        $failed = $true&rem au >
-echo(        Write-RescueLog -Level 'ERROR' -Message $_.Exception.Message&rem av >
-echo(    }&rem aw >
-echo(    foreach ^($ctl in @^('AuthRootWU', 'DisallowedWU'^)^) {&rem ax >
-echo(        try {&rem ay >
-echo(            Invoke-Certutil -Arguments @^('-verifyCTL', $ctl, '-f'^)&rem az >
-echo(        }&rem ba >
-echo(        catch {&rem bb >
-echo(            $failed = $true&rem bc >
-echo(            Write-RescueLog -Level 'ERROR' -Message $_.Exception.Message&rem bd >
-echo(        }&rem be >
-echo(    }&rem bf >
-echo(    try {&rem bg >
-echo(        Invoke-Certutil -Arguments @^('-urlcache', '*', 'delete'^)&rem bh >
-echo(    }&rem bi >
-echo(    catch {&rem bj >
-echo(        $failed = $true&rem bk >
-echo(        Write-RescueLog -Level 'ERROR' -Message $_.Exception.Message&rem bl >
-echo(    }&rem bm >
-echo(    try {&rem bn >
-echo(        Invoke-Certutil -Arguments @^('-PolicyCache', 'delete'^)&rem bo >
-echo(    }&rem bp >
-echo(    catch {&rem bq >
-echo(        $failed = $true&rem br >
-echo(        Write-RescueLog -Level 'ERROR' -Message $_.Exception.Message&rem bs >
-echo(    }&rem bt >
-echo(    $certificates = @^(Get-ChildItem -Path 'Cert:\LocalMachine\My' -ErrorAction SilentlyContinue ^| Where-Object { $_.HasPrivateKey }^)&rem bu >
-echo(    if ^($certificates.Count -eq 0^) {&rem bv >
-echo(        Write-RescueLog -Level 'INFO' -Message 'No local-computer Personal certificates have a private key to repair.'&rem bw >
-echo(    }&rem bx >
-echo(    foreach ^($certificate in $certificates^) {&rem by >
-echo(        try {&rem bz >
-echo(            Invoke-Certutil -Arguments @^('-repairstore', 'My', $certificate.Thumbprint^)&rem ca >
-echo(        }&rem cb >
-echo(        catch {&rem cc >
-echo(            $failed = $true&rem cd >
-echo(            Write-RescueLog -Level 'ERROR' -Message $_.Exception.Message&rem ce >
-echo(        }&rem cf >
-echo(    }&rem cg >
-echo(}&rem ch >
-echo(finally {&rem ci >
-echo(    if ^(Test-Path -LiteralPath $work^) {&rem cj >
-echo(        Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue&rem ck >
-echo(    }&rem cl >
-echo(}&rem cm >
-echo(Write-RescueLog -Level 'INFO' -Message ^(^"Log: {0}^" -f $script:RescueLog^)&rem cn >
-echo(if ^($failed^) { exit 1 }&rem co >
-echo(Write-RescueLog -Level 'OK' -Message 'Certificate repair finished.'&rem cp >
-echo(exit 0&rem cq >
-) > "%WR_PS1%"
-if not exist "%WR_PS1%" (
-    echo ERROR: Could not write the helper script.
-    exit /b 1
-)
+echo(# Download and verify Windows Update trust lists, request an update if the
+echo(# effective caches differ, and repair Personal-store key associations.
+echo($ErrorActionPreference = 'Stop'
+echo(
+echo(function Write-RescueLog {
+echo(    param^([string]$Level, [string]$Message^)
+echo(    $line = '{0} [{1}] {2}' -f ^(Get-Date -Format 'yyyy-MM-dd HH:mm:ss'^), $Level, $Message
+echo(    Write-Host $line
+echo(    if ^($script:RescueLog^) {
+echo(        Add-Content -LiteralPath $script:RescueLog -Value $line -Encoding UTF8
+echo(    }
+echo(}
+echo(
+echo(function Invoke-Certutil {
+echo(    param^([Parameter^(Mandatory^)][string[]]$Arguments^)
+echo(    $certutil = Join-Path $env:SystemRoot 'System32\certutil.exe'
+echo(    Write-RescueLog -Level 'INFO' -Message ^(^"certutil {0}^" -f ^($Arguments -join ' '^)^)
+echo(    ^& $certutil @Arguments ^| Out-Host
+echo(    $code = $LASTEXITCODE
+echo(    if ^($code -ne 0^) {
+echo(        $failure = [InvalidOperationException]::new^(^(^"certutil {0} failed with exit code {1}.^" -f ^($Arguments -join ' '^), $code^)^)
+echo(        $failure.Data['CertutilExitCode'] = $code
+echo(        throw $failure
+echo(    }
+echo(}
+echo(
+echo(function Update-EffectiveTrustList {
+echo(    param^([string]$Work, [ValidateSet^('AuthRootWU', 'DisallowedWU'^)][string]$List^)
+echo(    if ^($List -eq 'AuthRootWU'^) { $cab = 'authrootstl.cab'; $file = 'authroot.stl'; $value = 'EncodedCtl' }
+echo(    else { $cab = 'disallowedcertstl.cab'; $file = 'disallowedcert.stl'; $value = 'DisallowedCertEncodedCtl' }
+echo(    $expand = Join-Path $env:SystemRoot 'System32\expand.exe'
+echo(    ^& $expand ^(Join-Path $Work $cab^) ^"-F:$file^" $Work ^| Out-Host
+echo(    if ^($LASTEXITCODE -ne 0^) { throw ^"Cannot extract $file from $cab ^(exit $LASTEXITCODE^).^" }
+echo(    $download = [IO.File]::ReadAllBytes^(^(Join-Path $Work $file^)^)
+echo(    if ^(-not $download.Length^) { throw ^"Synchronized $file is empty.^" }
+echo(    $reference = [Convert]::ToBase64String^($download^)
+echo(    foreach ^($attempt in 0, 1^) {
+echo(        try {
+echo(            $effective = ^(Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\SystemCertificates\AuthRoot\AutoUpdate' -ErrorAction Stop^).$value
+echo(        }
+echo(        catch [Management.Automation.ItemNotFoundException] { $effective = $null }
+echo(        if ^($effective -is [byte[]] -and [Convert]::ToBase64String^($effective^) -ceq $reference^) { return }
+echo(        if ^($attempt -eq 0^) {
+echo(            # Use the registry-backed verb, not AuthRootWU/DisallowedWU; let
+echo(            # Windows decide whether its policy allows a cache update.
+echo(            Invoke-Certutil -Arguments @^('-f', '-verifyCTL', $List.Replace^('WU', ''^)^)
+echo(        }
+echo(    }
+echo(    throw ^"Effective $List does not match the synchronized list. Check the Windows automatic CTL updater and its policy.^"
+echo(}
+echo(
+echo(function Invoke-CertificateRepair {
+echo(    $dir = Join-Path $env:SystemRoot 'Logs\WindowsRescue'
+echo(    if ^(-not ^(Test-Path -LiteralPath $dir^)^) {
+echo(        New-Item -ItemType Directory -Path $dir -Force ^| Out-Null
+echo(    }
+echo(    $script:RescueLog = Join-Path $dir ^('certificates_{0}.log' -f ^(Get-Date -Format 'yyyyMMdd_HHmmss'^)^)
+echo(    $work = Join-Path $dir ^('windowsrescue_certs_{0}' -f [guid]::NewGuid^(^).ToString^('N'^)^)
+echo(    New-Item -ItemType Directory -Path $work ^| Out-Null
+echo(    $failed = $false
+echo(    $synced = $false
+echo(    try {
+echo(        try {
+echo(            Invoke-Certutil -Arguments @^('-syncWithWU', $work^)
+echo(            $synced = $true
+echo(        }
+echo(        catch {
+echo(            $failed = $true
+echo(            Write-RescueLog -Level 'ERROR' -Message $_.Exception.Message
+echo(        }
+echo(        $sst = Join-Path $work 'authroot.sst'
+echo(        try {
+echo(            Invoke-Certutil -Arguments @^('-generateSSTFromWU', $sst^)
+echo(        }
+echo(        catch {
+echo(            $failed = $true
+echo(            Write-RescueLog -Level 'ERROR' -Message $_.Exception.Message
+echo(        }
+echo(        foreach ^($ctl in @^('AuthRootWU', 'DisallowedWU'^)^) {
+echo(            try {
+echo(                Invoke-Certutil -Arguments @^('-f', '-verifyCTL', $ctl^)
+echo(            }
+echo(            catch {
+echo(                $failed = $true
+echo(                Write-RescueLog -Level 'ERROR' -Message ^(^"Fresh {0} verification failed: {1}^" -f $ctl, $_.Exception.Message^)
+echo(                try {
+echo(                    Invoke-Certutil -Arguments @^('-verifyCTL', $ctl^)
+echo(                    Write-RescueLog -Level 'INFO' -Message ^"Cached $ctl verified; freshness was not established.^"
+echo(                }
+echo(                catch { Write-RescueLog -Level 'WARN' -Message ^(^"Cached {0} verification also failed: {1}^" -f $ctl, $_.Exception.Message^) }
+echo(            }
+echo(            if ^($synced^) {
+echo(                try {
+echo(                    Update-EffectiveTrustList -Work $work -List $ctl
+echo(                    Write-RescueLog -Level 'OK' -Message ^"Effective $ctl matches the synchronized Windows Update list.^"
+echo(                }
+echo(                catch { $failed = $true; Write-RescueLog -Level 'ERROR' -Message $_.Exception.Message }
+echo(            }
+echo(        }
+echo(        # -urlcache and -PolicyCache deletion would discard unrelated cached data
+echo(        # and remove the offline fallback even when Windows Update was unavailable.
+echo(        $certificates = @^(Get-ChildItem -Path 'Cert:\LocalMachine\My' -ErrorAction Stop ^| Where-Object { -not $_.HasPrivateKey }^)
+echo(        if ^($certificates.Count -eq 0^) {
+echo(            Write-RescueLog -Level 'INFO' -Message 'No local-computer Personal certificates are missing a private-key association.'
+echo(        }
+echo(        foreach ^($certificate in $certificates^) {
+echo(            try {
+echo(                Invoke-Certutil -Arguments @^('-silent', '-repairstore', 'My', $certificate.Thumbprint^)
+echo(            }
+echo(            catch {
+echo(                # NTE_NOT_FOUND from this per-certificate key search means no
+echo(                # matching key was found. Other provider/store errors matter.
+echo(                if ^($_.Exception.Data['CertutilExitCode'] -eq -2146893807^) {
+echo(                    Write-RescueLog -Level 'INFO' -Message ^"No matching private key found for $^($certificate.Thumbprint^); left unchanged.^"
+echo(                    continue
+echo(                }
+echo(                $failed = $true
+echo(                Write-RescueLog -Level 'ERROR' -Message $_.Exception.Message
+echo(            }
+echo(        }
+echo(    }
+echo(    catch {
+echo(        $failed = $true
+echo(        Write-RescueLog -Level 'ERROR' -Message ^(^"Certificate inspection failed: {0}^" -f $_.Exception.Message^)
+echo(    }
+echo(    finally {
+echo(        if ^(Test-Path -LiteralPath $work^) {
+echo(            try {
+echo(                Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction Stop
+echo(            }
+echo(            catch {
+echo(                $failed = $true
+echo(                Write-RescueLog -Level 'ERROR' -Message ^(^"Could not remove scratch folder {0}: {1}^" -f $work, $_.Exception.Message^)
+echo(            }
+echo(        }
+echo(    }
+echo(    Write-RescueLog -Level 'INFO' -Message ^(^"Log: {0}^" -f $script:RescueLog^)
+echo(    if ^($failed^) { return 1 }
+echo(    Write-RescueLog -Level 'OK' -Message 'Certificate repair finished.'
+echo(    return 0
+echo(}
+echo(
+echo(if ^($MyInvocation.InvocationName -ne '.'^) { exit ^(Invoke-CertificateRepair^) }
+) > "%WR_PS1%" || exit /b 1
 exit /b 0
-
-rem Subroutine :pause_end.
-:pause_end
-timeout /t 10 /nobreak >nul 2>&1
-if errorlevel 1 ping -n 11 127.0.0.1 >nul
-exit /b 0
-

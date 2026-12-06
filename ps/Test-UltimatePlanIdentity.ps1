@@ -1,0 +1,1 @@
+$ErrorActionPreference = 'Stop'; try { $path = 'HKLM:\SYSTEM\CurrentControlSet\Control\Power\User\PowerSchemes\' + $env:GUID; $tag = Get-ItemPropertyValue -LiteralPath $path -Name Description; if ($tag -ceq $env:SCHEME_TAG) { exit 0 }; exit 1 } catch { Write-Output $_.Exception.Message; exit 1 }

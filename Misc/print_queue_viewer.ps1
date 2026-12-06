@@ -31,15 +31,6 @@ function Wait-ForUserKey {
     }
 }
 
-try {
-    Import-Module PrintManagement -ErrorAction Stop
-}
-catch {
-    Write-Host "Error: PrintManagement module is required but could not be loaded." -ForegroundColor Red
-    Write-Host $_.Exception.Message -ForegroundColor Yellow
-    exit 1
-}
-
 function Show-PrinterMenu {
     <#
     .SYNOPSIS
@@ -87,6 +78,7 @@ function Show-PrinterMenu {
             $selection = Read-Host "Select a printer (1-$($printers.Count) or Q to quit)"
 
             if ([string]::IsNullOrWhiteSpace($selection)) {
+                if ([Console]::IsInputRedirected) { return $null }
                 Write-Host "Please enter a valid selection." -ForegroundColor Red
                 continue
             }
@@ -115,7 +107,7 @@ function Show-PrinterMenu {
         Write-Host "You may need administrator privileges to access printer information." -ForegroundColor Yellow
         Write-Host "Press any key to exit..."
         Wait-ForUserKey
-        return $null
+        throw
     }
 }
 
@@ -146,7 +138,7 @@ function Show-PrintQueue {
 
             # Get print jobs for the selected printer with error handling
             Write-Verbose "Retrieving print jobs for printer: $($Printer.Name)"
-            $jobs = @(Get-PrintJob -PrinterName $Printer.Name -ErrorAction Stop | Sort-Object JobStatus, SubmittedTime)
+            $jobs = @(Get-PrintJob -PrinterObject $Printer -ErrorAction Stop | Sort-Object JobStatus, SubmittedTime)
 
             if ($jobs.Count -eq 0) {
                 Write-Host "No jobs in queue" -ForegroundColor Yellow
@@ -157,13 +149,14 @@ function Show-PrintQueue {
 
                 $choice = Read-Host "Select an option"
                 if ([string]::IsNullOrWhiteSpace($choice)) {
+                    if ([Console]::IsInputRedirected) { return 'Quit' }
                     Write-Host "Invalid option. Please select B or Q." -ForegroundColor Red
                     Start-Sleep -Seconds 1
                     continue
                 }
                 switch ($choice.ToUpper()) {
                     'B' { return }
-                    'Q' { exit 0 }
+                    'Q' { return 'Quit' }
                     default {
                         Write-Host "Invalid option. Please select B or Q." -ForegroundColor Red
                         Start-Sleep -Seconds 1
@@ -177,7 +170,7 @@ function Show-PrintQueue {
 
                 for ($i = 0; $i -lt $jobs.Count; $i++) {
                     $job = $jobs[$i]
-                    Write-Host ("{0,3}) Job ID: {1}" -f ($i + 1), $job.JobId)
+                    Write-Host ("{0,3}) Job ID: {1}" -f ($i + 1), $job.ID)
                     $docName = if ($job.DocumentName) { $job.DocumentName } else { "Unknown" }
                     Write-Host ("     Document: {0}" -f $docName)
                     Write-Host ("     Status: {0}" -f $job.JobStatus)
@@ -204,6 +197,7 @@ function Show-PrintQueue {
                 $choice = Read-Host "Select an option"
 
                 if ([string]::IsNullOrWhiteSpace($choice)) {
+                    if ([Console]::IsInputRedirected) { return 'Quit' }
                     Write-Host "Invalid option. Please select from the available choices." -ForegroundColor Red
                     Start-Sleep -Seconds 1
                     continue
@@ -219,15 +213,19 @@ function Show-PrintQueue {
                         }
                         $jobIndex = $jobNumber - 1
                         if ($jobIndex -ge 0 -and $jobIndex -lt $jobs.Count) {
-                            $jobToCancel = $jobs[$jobIndex]  # Fixed typo: was $jobToCanel
+                            $jobToCancel = $jobs[$jobIndex]
 
                             $cancelDocName = if ($jobToCancel.DocumentName) { $jobToCancel.DocumentName } else { "Unknown Document" }
-                            Write-Host "Cancelling job: $cancelDocName..." -ForegroundColor Yellow
+                            if ((Read-Host "Cancel '$cancelDocName' on '$($Printer.Name)'? [y/N]") -ne 'y') {
+                                Write-Host 'Operation cancelled.'
+                                continue
+                            }
                             try {
                                 Remove-PrintJob -InputObject $jobToCancel -ErrorAction Stop
                                 Write-Host "Job cancelled successfully!" -ForegroundColor Green
                             }
                             catch {
+                                $script:QueueError = $true
                                 Write-Host "Error cancelling job: $($_.Exception.Message)" -ForegroundColor Red
                                 Write-Host "You may need administrator privileges to cancel print jobs." -ForegroundColor Yellow
                             }
@@ -241,7 +239,7 @@ function Show-PrintQueue {
                     'A' {
                         Write-Host "Are you sure you want to cancel ALL $($jobs.Count) jobs? (Y/N)" -ForegroundColor Red
                         $confirm = Read-Host
-                        if ($confirm.ToUpper() -eq 'Y') {
+                        if ($confirm -eq 'Y') {
                             Write-Host "Cancelling all jobs..." -ForegroundColor Yellow
                             $cancelledCount = 0
                             $errorCount = 0
@@ -252,8 +250,9 @@ function Show-PrintQueue {
                                     $cancelledCount++
                                 }
                                 catch {
+                                    $script:QueueError = $true
                                     $errorCount++
-                                    Write-Verbose "Failed to cancel job $($job.JobId): $($_.Exception.Message)"
+                                    Write-Host "Failed to cancel job $($job.ID): $($_.Exception.Message)" -ForegroundColor Red
                                 }
                             }
 
@@ -276,7 +275,7 @@ function Show-PrintQueue {
                         continue
                     }
                     'B' { return }
-                    'Q' { exit 0 }
+                    'Q' { return 'Quit' }
                     default {
                         Write-Host "Invalid option. Please select from the available choices." -ForegroundColor Red
                         Start-Sleep -Seconds 1
@@ -285,6 +284,7 @@ function Show-PrintQueue {
             }
         }
         catch {
+            $script:QueueError = $true
             Write-Host "Error accessing print queue: $($_.Exception.Message)" -ForegroundColor Red
             Write-Host "The printer may be offline or inaccessible." -ForegroundColor Yellow
             Write-Host
@@ -325,7 +325,7 @@ function Start-PrintQueueManager {
         if ($null -eq $selectedPrinter) {
             break
         }
-        Show-PrintQueue -Printer $selectedPrinter
+        if ((Show-PrintQueue -Printer $selectedPrinter) -eq 'Quit') { break }
     }
 
     Write-Host "Goodbye!" -ForegroundColor Yellow
@@ -333,6 +333,8 @@ function Start-PrintQueueManager {
 
 # Script execution starts here
 if ($MyInvocation.InvocationName -ne '.') {
-    # Only run if script is executed directly, not dot-sourced
+    Import-Module PrintManagement -ErrorAction Stop
+    $script:QueueError = $false
     Start-PrintQueueManager
+    if ($script:QueueError) { exit 1 }
 }

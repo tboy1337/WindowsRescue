@@ -2,203 +2,243 @@
 rem Purpose: install Windows updates.
 
 setlocal EnableExtensions DisableDelayedExpansion
+set "ERRORLEVEL="
 set "NODEFAULTCURRENTDIRECTORYINEXEPATH=1"
-cd /d "%SystemRoot%\System32" >nul 2>&1
-if errorlevel 1 (
-    echo ERROR: Could not change to %SystemRoot%\System32.
-    exit /b 1
-)
+cd /d "%SystemRoot%\System32" || exit /b 1
+if defined WINDOWSRESCUE_EXTRACT goto :extract
 
 set "SCRIPT_PATH=%~f0"
-set "SCRIPT_ARGS=%*"
-fltmc >nul 2>&1
-if not errorlevel 1 goto :admin_ok
-net session >nul 2>&1
-if not errorlevel 1 goto :admin_ok
-if defined WINDOWSRESCUE_EXTRACT goto :admin_ok
-"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -Command "try { $a = @('/d','/c', ('call \"{0}\" {1}' -f $env:SCRIPT_PATH, $env:SCRIPT_ARGS)); Start-Process -FilePath $env:ComSpec -Verb RunAs -ArgumentList $a -ErrorAction Stop; exit 0 } catch { Write-Output $_.Exception.Message; exit 1 }"
-if errorlevel 1 (
-    echo ERROR: Administrator permission was denied.
-    exit /b 1
-)
-exit /b 0
-
-:admin_ok
-
+set "SCRIPT_ARGS="
 set "WINDOWSRESCUE_INCLUDE_DRIVERS=0"
-echo(%*| "%SystemRoot%\System32\findstr.exe" /I /C:"/includedrivers" >nul
-if not errorlevel 1 set "WINDOWSRESCUE_INCLUDE_DRIVERS=1"
-echo(%*| "%SystemRoot%\System32\findstr.exe" /I /C:"/?" >nul
-if not errorlevel 1 goto :update_usage
-echo(%*| "%SystemRoot%\System32\findstr.exe" /I /C:"/help" >nul
-if not errorlevel 1 goto :update_usage
-goto :update_args_ok
+set "HELP_SWITCH=/?"
+if not "%~2"=="" goto :invalid
+if not "%2"=="" goto :invalid
+if "%~1"=="" goto :empty_first
+if /I "%~1"=="%HELP_SWITCH%" goto :help
+if /I "%~1"=="/help" goto :help
+if /I not "%~1"=="/includedrivers" goto :invalid
+set "SCRIPT_ARGS=/includedrivers"
+set "WINDOWSRESCUE_INCLUDE_DRIVERS=1"
+goto :check_admin
 
-:update_usage
+:empty_first
+if not "%1"=="" goto :invalid
+
+:check_admin
+fltmc >nul 2>&1
+if not errorlevel 1 goto :run
+net session >nul 2>&1
+if not errorlevel 1 goto :run
+"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -Command "try { if ($env:SCRIPT_ARGS -and $env:SCRIPT_ARGS -ne '/includedrivers') { throw 'Unsupported elevation argument.' }; if ($env:SCRIPT_PATH.Contains([char]37)) { throw 'Run this script from an elevated prompt if its path contains a percent sign.' }; $a = '/d /v:off /s /c \"\"{0}\" {1}\"' -f $env:SCRIPT_PATH, $env:SCRIPT_ARGS; $child = Start-Process -FilePath (Join-Path ([Environment]::SystemDirectory) 'cmd.exe') -Verb RunAs -ArgumentList $a -Wait -PassThru -ErrorAction Stop; if ($null -eq $child.ExitCode) { throw 'No elevated exit status.' }; exit $child.ExitCode } catch { $cause = $_.Exception.GetBaseException(); Write-Output $cause.Message; if ($cause -is [ComponentModel.Win32Exception] -and $cause.NativeErrorCode) { exit $cause.NativeErrorCode }; exit 1 }"
+exit /b %ERRORLEVEL%
+
+:invalid
+echo ERROR: Unsupported argument.
+exit /b 1
+
+:help
 echo Usage: update_windows.cmd [/includedrivers]
-echo Driver updates are excluded unless /includedrivers is given.
 exit /b 0
 
-:update_args_ok
-
-if not defined WINDOWSRESCUE_EXTRACT set "WINDOWSRESCUE_EXTRACT="
-    set "WR_RAND=%RANDOM%"
-    set "WR_PS1=%TEMP%\windowsrescue_winupdate_%WR_RAND%_%RANDOM%.ps1"
-    if defined WINDOWSRESCUE_EXTRACT set "WR_PS1=%WINDOWSRESCUE_EXTRACT%"
+:run
+set "WR_DIR=%SystemRoot%\Logs\WindowsRescue\wr_%RANDOM%_%RANDOM%"
+md "%WR_DIR%" || exit /b 1
+set "WR_PS1=%WR_DIR%\run.ps1"
 call :write_ps1
-if errorlevel 1 exit /b 1
-if defined WINDOWSRESCUE_EXTRACT exit /b 0
-
+if errorlevel 1 goto :failed_write
 "%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -ExecutionPolicy RemoteSigned -File "%WR_PS1%"
 set "RC=%ERRORLEVEL%"
-del /f /q "%WR_PS1%" >nul 2>&1
-if errorlevel 1 echo Warning: the previous command failed.
-call :pause_end
+goto :cleanup
+
+:failed_write
+set "RC=1"
+
+:cleanup
+if exist "%WR_PS1%" del /f /q "%WR_PS1%"
+rd "%WR_DIR%" || exit /b 1
 exit /b %RC%
 
-rem Subroutine :write_ps1.
+:extract
+rem The extraction gate requires this caller-supplied path.
+rem LINT:IGNORE E006
+set "WR_PS1=%WINDOWSRESCUE_EXTRACT%"
+goto :write_ps1
+
+rem Write the embedded PowerShell script to WR_PS1 and return its write status.
 :write_ps1
-set "WR_UPD_NAME=update_windows.cmd"
 (
-echo(# Download and install Windows updates. Driver updates are excluded unless&rem a >
-echo(# WINDOWSRESCUE_INCLUDE_DRIVERS is 1. The PowerShell Gallery is trusted only&rem b >
-echo(# while this process installs PSWindowsUpdate, then set back to Untrusted.&rem c >
-echo($ErrorActionPreference = 'Stop'&rem d >
-echo(&rem e >
-echo(function Write-UpdateLog {&rem f >
-echo(    param^([string]$Message^)&rem g >
-echo(    Write-Host $Message&rem h >
-echo(}&rem i >
-echo(&rem j >
-echo(function Show-RestartCountdown {&rem k >
-echo(    param^([int]$Seconds = 60^)&rem l >
-echo(    Write-Host ''&rem m >
-echo(    Write-Host ^('=' * 70^)&rem n >
-echo(    Write-Host 'RESTART REQUIRED - SAVE YOUR WORK NOW!'&rem o >
-echo(    Write-Host ^('=' * 70^)&rem p >
-echo(    Write-Host 'Updates have been installed and require a restart to complete.'&rem q >
-echo(    Write-Host ^"The computer will restart in $Seconds seconds.^"&rem r >
-echo(    Write-Host ^"Press C to cancel, or any other key to restart now.^"&rem s >
-echo(    $canReadKeys = $true&rem t >
-echo(    for ^($i = $Seconds; $i -gt 0; $i--^) {&rem u >
-echo(        Write-Host ^"`rRestart in: $i seconds... ^" -NoNewline&rem v >
-echo(        if ^($canReadKeys^) {&rem w >
-echo(        try {&rem x >
-echo(            if ^([Console]::KeyAvailable^) {&rem y >
-echo(                $key = [Console]::ReadKey^($true^)&rem z >
-echo(                if ^($key.Key -eq 'C'^) {&rem aa >
-echo(                    Write-Host ''&rem ab >
-echo(                    Write-Host 'Restart cancelled. Restart Windows when you can so the updates can finish.'&rem ac >
-echo(                    return $false&rem ad >
-echo(                }&rem ae >
-echo(                Write-Host ''&rem af >
-echo(                Write-Host 'Restarting now.'&rem ag >
-echo(                return $true&rem ah >
-echo(            }&rem ai >
-echo(        }&rem aj >
-echo(        catch {&rem ak >
-echo(            $canReadKeys = $false&rem al >
-echo(        }&rem am >
-echo(        }&rem an >
-echo(        Start-Sleep -Seconds 1&rem ao >
-echo(    }&rem ap >
-echo(    Write-Host ''&rem aq >
-echo(    Write-Host 'Restarting now.'&rem ar >
-echo(    return $true&rem as >
-echo(}&rem at >
-echo(&rem au >
-echo(function Install-WindowsUpdateModule {&rem av >
-echo(    $changed = $false&rem aw >
-echo(    try {&rem ax >
-echo(        if ^(-not ^(Get-Module -ListAvailable -Name PSWindowsUpdate^)^) {&rem ay >
-echo(            Write-UpdateLog 'Installing the NuGet package provider.'&rem az >
-echo(            Install-PackageProvider -Name NuGet -Force -Scope AllUsers -Confirm:$false ^| Out-Null&rem ba >
-echo(            $repository = Get-PSRepository -Name PSGallery&rem bb >
-echo(            if ^($repository.InstallationPolicy -ne 'Trusted'^) {&rem bc >
-echo(                Write-UpdateLog 'Trusting PSGallery for this installation only.'&rem bd >
-echo(                Set-PSRepository -Name PSGallery -InstallationPolicy Trusted&rem be >
-echo(                $changed = $true&rem bf >
-echo(            }&rem bg >
-echo(            # The module publisher is not Microsoft, so the publisher check is skipped.&rem bh >
-echo(            # The gallery policy is restored in the finally block.&rem bi >
-echo(            Install-Module -Name PSWindowsUpdate -Force -AllowClobber -Scope AllUsers -Confirm:$false -SkipPublisherCheck&rem bj >
-echo(            Write-UpdateLog 'PSWindowsUpdate is installed.'&rem bk >
-echo(        }&rem bl >
-echo(        Import-Module PSWindowsUpdate -Force -ErrorAction Stop&rem bm >
-echo(    }&rem bn >
-echo(    finally {&rem bo >
-echo(        if ^($changed^) {&rem bp >
-echo(            Set-PSRepository -Name PSGallery -InstallationPolicy Untrusted&rem bq >
-echo(            Write-UpdateLog 'PSGallery was set back to Untrusted.'&rem br >
-echo(        }&rem bs >
-echo(    }&rem bt >
-echo(}&rem bu >
-echo(&rem bv >
-echo($logDir = Join-Path $env:SystemRoot 'Logs\WindowsRescue'&rem bw >
-echo(if ^(-not ^(Test-Path -LiteralPath $logDir^)^) {&rem bx >
-echo(    New-Item -ItemType Directory -Path $logDir -Force ^| Out-Null&rem by >
-echo(}&rem bz >
-echo($logPath = Join-Path $logDir ^('windows_update_{0}.log' -f ^(Get-Date -Format 'yyyyMMdd_HHmmss'^)^)&rem ca >
-echo(Start-Transcript -LiteralPath $logPath -Force ^| Out-Null&rem cb >
-echo($includeDrivers = $env:WINDOWSRESCUE_INCLUDE_DRIVERS -eq '1'&rem cc >
-echo(try {&rem cd >
-echo(    Write-UpdateLog 'Windows Update starting.'&rem ce >
-echo(    Install-WindowsUpdateModule&rem cf >
-echo(    $search = @{ MicrosoftUpdate = $true }&rem cg >
-echo(    if ^($includeDrivers^) {&rem ch >
-echo(        Write-UpdateLog 'Driver updates are included.'&rem ci >
-echo(    }&rem cj >
-echo(    else {&rem ck >
-echo(        $search['NotCategory'] = 'Drivers'&rem cl >
-echo(        Write-UpdateLog 'Driver updates are excluded. Run %WR_UPD_NAME% /includedrivers to include them.'&rem cm >
-echo(    }&rem cn >
-echo(    $updates = @^(Get-WindowsUpdate @search^)&rem co >
-echo(    if ^($updates.Count -eq 0^) {&rem cp >
-echo(        Write-UpdateLog 'No updates are available.'&rem cq >
-echo(        exit 0&rem cr >
-echo(    }&rem cs >
-echo(    Write-UpdateLog ^(^"Found {0} update^(s^).^" -f $updates.Count^)&rem ct >
-echo(    foreach ^($update in $updates^) {&rem cu >
-echo(        Write-UpdateLog ^(^"  - {0}^" -f $update.Title^)&rem cv >
-echo(    }&rem cw >
-echo(    $installResult = @^(Get-WindowsUpdate @search -Install -AcceptAll -IgnoreReboot^)&rem cx >
-echo(    $restartRequired = $false&rem cy >
-echo(    foreach ^($result in $installResult^) {&rem cz >
-echo(        if ^($result.RebootRequired -eq $true^) {&rem da >
-echo(            $restartRequired = $true&rem db >
-echo(        }&rem dc >
-echo(    }&rem dd >
-echo(    $silentReboot = Get-WURebootStatus -Silent&rem de >
-echo(    if ^($silentReboot -eq $true^) {&rem df >
-echo(        $restartRequired = $true&rem dg >
-echo(    }&rem dh >
-echo(    if ^(-not $restartRequired^) {&rem di >
-echo(        Write-UpdateLog 'No restart is required.'&rem dj >
-echo(        exit 0&rem dk >
-echo(    }&rem dl >
-echo(    if ^(Show-RestartCountdown -Seconds 60^) {&rem dm >
-echo(        Restart-Computer -Force&rem dn >
-echo(    }&rem do >
-echo(    exit 0&rem dp >
-echo(}&rem dq >
-echo(catch {&rem dr >
-echo(    Write-UpdateLog ^(^"ERROR: {0}^" -f $_.Exception.Message^)&rem ds >
-echo(    exit 1&rem dt >
-echo(}&rem du >
-echo(finally {&rem dv >
-echo(    try { Stop-Transcript ^| Out-Null }&rem dw >
-echo(    catch { Write-Host ^(^"Could not close the transcript: {0}^" -f $_.Exception.Message^) }&rem dx >
-echo(}&rem dy >
+echo(# Download and install Windows updates. Driver updates are excluded unless
+echo(# WINDOWSRESCUE_INCLUDE_DRIVERS is 1.
+echo($ErrorActionPreference = 'Stop'
+echo(
+echo(function Write-UpdateLog {
+echo(    param^([string]$Message^)
+echo(    Write-Host $Message
+echo(}
+echo(
+echo(function Read-RestartKey {
+echo(    if ^([Console]::IsInputRedirected -or -not [Environment]::UserInteractive^) {
+echo(        throw 'No interactive console.'
+echo(    }
+echo(    if ^([Console]::KeyAvailable^) { return [Console]::ReadKey^($true^).Key }
+echo(}
+echo(
+echo(function Show-RestartCountdown {
+echo(    param^([int]$Seconds = 60^)
+echo(    Write-Host ''
+echo(    Write-Host ^('=' * 70^)
+echo(    Write-Host 'RESTART REQUIRED - SAVE YOUR WORK NOW!'
+echo(    Write-Host ^('=' * 70^)
+echo(    Write-Host 'Updates have been installed and require a restart to complete.'
+echo(    Write-Host ^"Press R within $Seconds seconds to restart now, or C to defer.^"
+echo(    for ^($i = $Seconds; $i -gt 0; $i--^) {
+echo(        Write-Host ^"`rWaiting for confirmation: $i seconds... ^" -NoNewline
+echo(        try {
+echo(            $key = Read-RestartKey
+echo(            if ^($key -eq 'C'^) {
+echo(                    Write-Host ''
+echo(                    Write-Host 'Restart cancelled. Restart Windows when you can so the updates can finish.'
+echo(                    return $false
+echo(            }
+echo(            if ^($key -eq 'R'^) { return $true }
+echo(        }
+echo(        catch {
+echo(            Write-Host 'No cancellation input available. Restart manually.'
+echo(            return $false
+echo(        }
+echo(        Start-Sleep -Seconds 1
+echo(    }
+echo(    Write-Host ''
+echo(    Write-Host 'No confirmation. Restart manually.'
+echo(    return $false
+echo(}
+echo(
+echo(function Get-UpdateRecordKey {
+echo(    param^($Record, [hashtable]$Ids^)
+echo(    if ^($Record.Identity.UpdateID^) { return [string]$Record.Identity.UpdateID }
+echo(    if ^($Record.UpdateID^) { return [string]$Record.UpdateID }
+echo(    if ^(-not $Record.Title^) { throw 'Update record has neither ID nor title.' }
+echo(    if ^($Ids.ContainsKey^($Record.Title^)^) {
+echo(        if ^(-not $Ids[$Record.Title]^) { throw ^"Ambiguous update title: $^($Record.Title^)^" }
+echo(        return $Ids[$Record.Title]
+echo(    }
+echo(    return ^('title:' + $Record.Title^)
+echo(}
+echo(
+echo(function Assert-UpdateInstalled {
+echo(    param^([array]$Updates, [array]$Results^)
+echo(    # PSWindowsUpdate emits multiple records per update ^(accept, download, install^).
+echo(    $installed = @{}
+echo(    $seen = @{}
+echo(    $ids = @{}
+echo(    foreach ^($record in ^(@^($Updates^) + @^($Results^)^)^) {
+echo(        $id = $record.Identity.UpdateID
+echo(        if ^(-not $id^) { $id = $record.UpdateID }
+echo(        if ^($id -and $record.Title^) {
+echo(            if ^(-not $ids.ContainsKey^($record.Title^)^) { $ids[$record.Title] = [string]$id }
+echo(            elseif ^($ids[$record.Title] -ne [string]$id^) { $ids[$record.Title] = $null }
+echo(        }
+echo(    }
+echo(    foreach ^($result in $Results^) {
+echo(        $key = Get-UpdateRecordKey -Record $result -Ids $ids
+echo(        if ^(-not $key -or $result.Result -notin @^('Accepted', 'Downloaded', 'Installed'^)^) {
+echo(            throw ^"Update not confirmed: $^($result.Title^) [$^($result.Result^)]^"
+echo(        }
+echo(        $seen[$key] = $true
+echo(        if ^($result.Result -eq 'Installed'^) { $installed[$key] = 1 + [int]$installed[$key] }
+echo(    }
+echo(    foreach ^($key in $seen.Keys^) {
+echo(        if ^(-not $installed[$key]^) { throw ^"Update never reached Installed: $key^" }
+echo(    }
+echo(    foreach ^($update in $Updates^) {
+echo(        $key = Get-UpdateRecordKey -Record $update -Ids $ids
+echo(        if ^(-not $key -or -not $installed[$key]^) { throw ^"Missing install confirmation: $^($update.Title^)^" }
+echo(        $installed[$key]--
+echo(    }
+echo(}
+echo(
+echo(function Install-WindowsUpdateModule {
+echo(    if ^(-not ^(Get-Module -ListAvailable -Name PSWindowsUpdate^)^) {
+echo(        Write-UpdateLog 'Installing the NuGet package provider.'
+echo(        Install-PackageProvider -Name NuGet -Force -Scope AllUsers -Confirm:$false ^| Out-Null
+echo(        Install-Module -Name PSWindowsUpdate -Repository PSGallery -Force -AllowClobber -Scope AllUsers -Confirm:$false
+echo(        Write-UpdateLog 'PSWindowsUpdate is installed.'
+echo(    }
+echo(    Import-Module PSWindowsUpdate -Force -ErrorAction Stop
+echo(}
+echo(
+echo($logDir = Join-Path $env:SystemRoot 'Logs\WindowsRescue'
+echo(if ^(-not ^(Test-Path -LiteralPath $logDir^)^) {
+echo(    New-Item -ItemType Directory -Path $logDir -Force ^| Out-Null
+echo(}
+echo($logPath = Join-Path $logDir ^('windows_update_{0}.log' -f ^(Get-Date -Format 'yyyyMMdd_HHmmss'^)^)
+echo(Start-Transcript -LiteralPath $logPath -Force ^| Out-Null
+echo($includeDrivers = $env:WINDOWSRESCUE_INCLUDE_DRIVERS -eq '1'
+echo($installAttempted = $false
+echo($installStatus = @{ RestartRequired = $false }
+echo(try {
+echo(    Write-UpdateLog 'Windows Update starting.'
+echo(    Install-WindowsUpdateModule
+echo(    $search = @{ MicrosoftUpdate = $true }
+echo(    if ^($includeDrivers^) {
+echo(        Write-UpdateLog 'Driver updates are included.'
+echo(    }
+echo(    else {
+echo(        $search['NotCategory'] = 'Drivers'
+echo(        Write-UpdateLog 'Driver updates are excluded. Run update_windows.cmd /includedrivers to include them.'
+echo(    }
+echo(    $updates = @^(Get-WindowsUpdate @search^)
+echo(    if ^($updates.Count -eq 0^) {
+echo(        Write-UpdateLog 'No updates are available.'
+echo(        if ^(^(Get-WURebootStatus -Silent^) -eq $true^) {
+echo(            Write-UpdateLog 'Windows already requires a restart. Restart manually.'
+rem LINT:IGNORE S019
+echo(            exit 3010
+echo(        }
+echo(        exit 0
+echo(    }
+echo(    Write-UpdateLog ^(^"Found {0} update^(s^).^" -f $updates.Count^)
+echo(    foreach ^($update in $updates^) {
+echo(        Write-UpdateLog ^(^"  - {0}^" -f $update.Title^)
+echo(    }
+echo(    $installAttempted = $true
+echo(    $installResult = @^(Get-WindowsUpdate @search -Install -AcceptAll -IgnoreReboot ^| ForEach-Object {
+echo(        if ^($_.RebootRequired -eq $true^) { $installStatus.RestartRequired = $true }
+echo(        $_
+echo(    }^)
+echo(    Assert-UpdateInstalled -Updates $updates -Results $installResult
+echo(    $silentReboot = Get-WURebootStatus -Silent
+echo(    if ^($silentReboot -eq $true^) {
+echo(        $installStatus.RestartRequired = $true
+echo(    }
+echo(    if ^(-not $installStatus.RestartRequired^) {
+echo(        Write-UpdateLog 'No restart is required.'
+echo(        exit 0
+echo(    }
+echo(    if ^(Show-RestartCountdown -Seconds 60^) {
+echo(        Restart-Computer
+echo(    }
+echo(    else { exit 3010 }
+echo(    exit 0
+echo(}
+echo(catch {
+echo(    Write-UpdateLog ^(^"ERROR: {0}^" -f $_.Exception.Message^)
+echo(    if ^($installAttempted^) {
+echo(        try { if ^(^(Get-WURebootStatus -Silent^) -eq $true^) { $installStatus.RestartRequired = $true } }
+echo(        catch { Write-UpdateLog ^(^"Could not query restart status: {0}^" -f $_.Exception.Message^) }
+echo(        if ^($installStatus.RestartRequired^) {
+echo(            Write-UpdateLog 'Windows requires a restart despite the failed update. Restart manually.'
+rem LINT:IGNORE S019
+echo(            exit 3010
+echo(        }
+echo(    }
+echo(    exit 1
+echo(}
+echo(finally {
+echo(    try { Stop-Transcript ^| Out-Null }
+echo(    catch { Write-Host ^(^"Could not close the transcript: {0}^" -f $_.Exception.Message^) }
+echo(}
 ) > "%WR_PS1%"
-if not exist "%WR_PS1%" (
-    echo ERROR: Could not write the helper script.
-    exit /b 1
-)
+if errorlevel 1 exit /b 1
+if not exist "%WR_PS1%" exit /b 1
 exit /b 0
-
-rem Subroutine :pause_end.
-:pause_end
-timeout /t 10 /nobreak >nul 2>&1
-if errorlevel 1 ping -n 11 127.0.0.1 >nul
-exit /b 0
-

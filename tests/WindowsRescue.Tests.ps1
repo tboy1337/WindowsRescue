@@ -2,59 +2,79 @@
 # netsh resets, winget upgrade, Store repair, or the hardening changes.
 $ErrorActionPreference = 'Stop'
 
+BeforeDiscovery {
+    . (Join-Path $PSScriptRoot 'RepairTestHelpers.ps1')
+    $pairs = @(Get-RescuePayloadPair)
+    if (-not $pairs.Count) { throw 'No standalone PowerShell payloads discovered.' }
+}
+
 BeforeAll {
     . (Join-Path $PSScriptRoot 'RepairTestHelpers.ps1')
     $script:Root = Get-RescueRoot
+    $script:priorEnvironment = @{}
+    foreach ($key in 'SKIP_DEFENDER','SKIP_SMB','SKIP_GUEST','RESCUE_IMPORTED','WINGET_LOG','TTS_MESSAGE','BACKUP_DIR','RESCUE_GUEST_CALLED','RESCUE_NETBIOS') {
+        $script:priorEnvironment[$key] = [Environment]::GetEnvironmentVariable($key)
+        [Environment]::SetEnvironmentVariable($key, $null)
+    }
+}
+
+AfterAll {
+    foreach ($key in $script:priorEnvironment.Keys) {
+        [Environment]::SetEnvironmentVariable($key, $script:priorEnvironment[$key])
+    }
 }
 
 Describe 'Checked-in scripts match the batch files' {
-    It 'matches the PowerShell <Name> still embedded in the batch file' -ForEach @(
-        @{ Name = 'repair_path.ps1' }
-        @{ Name = 'repair_drive.ps1' }
-        @{ Name = 'repair_certificates.ps1' }
-        @{ Name = 'repair_network_issues.ps1' }
-        @{ Name = 'repair_security_issues.ps1' }
-        @{ Name = 'repair_user_account_issues.ps1' }
-        @{ Name = 'optimize_windows.ps1' }
-        @{ Name = 'optimize_drives.ps1' }
-        @{ Name = 'update_windows.ps1' }
-        @{ Name = 'update_windows_store.ps1' }
-        @{ Name = 'reset_windows_update.ps1' }
-        @{ Name = 'free_space_cleanup.ps1' }
-        @{ Name = 'Misc\WiFiPasswords.ps1' }
-        @{ Name = 'Misc\get_system_info.ps1' }
-        @{ Name = 'Misc\print_queue_viewer.ps1' }
-        @{ Name = 'Misc\repair_volumes.ps1' }
-    ) {
-        $command = Join-Path $script:Root ([System.IO.Path]::ChangeExtension($Name, '.cmd'))
-        $checkedIn = Get-RescueScriptPath -Name $Name
-        $extracted = Join-Path $TestDrive ('extract_' + [guid]::NewGuid().ToString('N') + '.ps1')
-        $previous = $env:WINDOWSRESCUE_EXTRACT
-        $env:WINDOWSRESCUE_EXTRACT = $extracted
-        try {
-            & "$env:SystemRoot\System32\cmd.exe" /c $command
-            $LASTEXITCODE | Should -Be 0
-            $fresh = [System.IO.File]::ReadAllBytes($extracted)
-            $stored = [System.IO.File]::ReadAllBytes($checkedIn)
-            $fresh.Length | Should -Be $stored.Length
-            [Convert]::ToBase64String([System.Security.Cryptography.SHA256]::Create().ComputeHash($fresh)) |
-                Should -Be ([Convert]::ToBase64String([System.Security.Cryptography.SHA256]::Create().ComputeHash($stored)))
+    It 'includes orphan wrappers and orphan decoded scripts in discovery' {
+        $root = [IO.Directory]::CreateDirectory((Join-Path $TestDrive 'inventory')).FullName
+        $null = [IO.Directory]::CreateDirectory((Join-Path $root 'powershell'))
+        $null = [IO.Directory]::CreateDirectory((Join-Path $root 'Misc'))
+        [IO.File]::WriteAllText((Join-Path $root 'standalone.cmd'), ":write_ps1`r`n")
+        [IO.File]::WriteAllText((Join-Path $root 'optimizer.cmd'), ":OPTWIN_PAYLOAD`r`n")
+        [IO.File]::WriteAllText((Join-Path $root 'powershell\decoded.ps1'), '')
+        [IO.File]::WriteAllText((Join-Path $root 'Misc\other.ps1'), '')
+        $inventory = @(Get-RescuePayloadPair $root | ForEach-Object { $_.Name })
+        $inventory | Should -Be @('decoded.cmd', 'Misc\other.cmd', 'optimizer.cmd', 'standalone.cmd')
+    }
+
+    It 'extracts <Name> byte-for-byte without running its payload' -ForEach $pairs {
+        $directory = [IO.Directory]::CreateDirectory((Join-Path $TestDrive ("space & " + [guid]::NewGuid()))).FullName
+        $staged = Join-Path $directory ([IO.Path]::GetFileName($Command))
+        [IO.File]::Copy($Command, $staged)
+        $text = [IO.File]::ReadAllText($staged)
+        Assert-RescueExtractionBranch $text
+        $launcher = ($text -split '(?im)^:(?:write_ps1|OPTWIN_PAYLOAD)\s*$', 2)[0]
+        $launcher | Should -Not -Match ([regex]::Escape([IO.Path]::GetFileName($Copy)))
+        $expected = (Get-FileHash -LiteralPath $Copy).Hash
+        $dest = Join-Path $directory 'decoded script.ps1'
+        $environment = @{ WINDOWSRESCUE_EXTRACT = $dest; PATH = ''; TEMP = $directory; SystemRoot = [Environment]::GetFolderPath('Windows') }
+        if ($text -notmatch '(?m)^:OPTWIN_PAYLOAD\r?$') {
+            # Echo writers need only cmd builtins, never a real Windows tree.
+            $environment.SystemRoot = $directory
+            $null = [IO.Directory]::CreateDirectory((Join-Path $directory 'System32'))
         }
-        finally {
-            if ($null -eq $previous) {
-                Remove-Item Env:WINDOWSRESCUE_EXTRACT -ErrorAction SilentlyContinue
-            }
-            else {
-                $env:WINDOWSRESCUE_EXTRACT = $previous
-            }
-        }
+        Invoke-RescueTestProcess (Join-Path ([Environment]::SystemDirectory) 'cmd.exe') ('/d /v:off /s /c ""{0}""' -f $staged) $directory $environment | Should -Be 0
+        (Get-FileHash -LiteralPath $dest).Hash | Should -BeExactly $expected
+    }
+
+    It 'rejects unsafe extraction paths before any process starts' {
+        $text = [IO.File]::ReadAllText((Join-Path $script:Root 'repair_path.cmd'))
+        foreach ($modified in @(
+            $text.Replace('if defined WINDOWSRESCUE_EXTRACT', 'if not defined WINDOWSRESCUE_EXTRACT'),
+            $text.Replace('if defined WINDOWSRESCUE_EXTRACT', "call :admin_ok`r`nif defined WINDOWSRESCUE_EXTRACT"),
+            $text.Replace('echo(param^(', 'echo(param^( & call :admin_ok'),
+            $text.Replace('rem LINT:IGNORE E006', 'rem LINT:IGNORE E006 & call :admin_ok'),
+            $text.Replace('rem LINT:IGNORE S019', 'rem LINT:IGNORE S019 & call :admin_ok'),
+            $text.Replace('goto :write_ps1', 'goto :admin_ok')
+        )) { { Assert-RescueExtractionBranch $modified } | Should -Throw }
+        $optimizer = [IO.File]::ReadAllText((Join-Path $script:Root 'optimize_windows.cmd'))
+        { Assert-RescueExtractionBranch ($optimizer.Replace('; exit 0 }; $options', ' }; $options')) } | Should -Throw
     }
 }
 
 Describe 'Inline commands match the batch files' {
     It 'keeps one checked-in script for every -Command string' {
-        $commands = @(Get-ChildItem -LiteralPath $script:Root -Filter '*.cmd' -File)
-        $commands += @(Get-ChildItem -LiteralPath (Join-Path $script:Root 'Misc') -Filter '*.cmd' -File)
+        $commands = @(Get-ChildItem -LiteralPath $script:Root -Filter '*.cmd' -File -Recurse)
         $payloads = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::Ordinal)
         foreach ($command in $commands) {
             foreach ($payload in @(Get-EmbeddedCommandText -CommandPath $command.FullName)) {
@@ -66,47 +86,22 @@ Describe 'Inline commands match the batch files' {
         $texts = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::Ordinal)
         foreach ($copy in $copies) {
             $text = [System.IO.File]::ReadAllText($copy.FullName).TrimEnd("`r", "`n")
-            [void]$texts.Add($text)
+            $texts.Add($text) | Should -BeTrue -Because "$($copy.Name) must not duplicate another mirror"
+            $payloads.Contains($text) | Should -BeTrue -Because "$($copy.Name) must match an inline command"
         }
-        $payloads.Count | Should -Be $texts.Count
         foreach ($payload in $payloads) {
-            $texts.Contains($payload) | Should -BeTrue
+            $texts.Contains($payload) | Should -BeTrue -Because "a mirror is required for: $payload"
         }
     }
 }
 
 Describe 'Batch files still embed their PowerShell' {
-    It 'writes <Name> to a temp file instead of calling the checked-in copy' -ForEach @(
-        @{ Name = 'repair_path' }
-        @{ Name = 'repair_drive' }
-        @{ Name = 'repair_certificates' }
-        @{ Name = 'repair_network_issues' }
-        @{ Name = 'repair_security_issues' }
-        @{ Name = 'repair_user_account_issues' }
-        @{ Name = 'optimize_windows' }
-        @{ Name = 'optimize_drives' }
-        @{ Name = 'update_windows' }
-        @{ Name = 'update_windows_store' }
-        @{ Name = 'reset_windows_update' }
-        @{ Name = 'free_space_cleanup' }
-        @{ Name = 'Misc\WiFiPasswords' }
-        @{ Name = 'Misc\get_system_info' }
-        @{ Name = 'Misc\print_queue_viewer' }
-        @{ Name = 'Misc\repair_volumes' }
-    ) {
-        $command = Join-Path $script:Root "$Name.cmd"
-        $text = [System.IO.File]::ReadAllText($command)
-        $text | Should -Match '(?m)^:write_ps1'
-        $text | Should -Match '%TEMP%'
-        $text | Should -Not -Match ([regex]::Escape("$Name.ps1"))
-    }
-
-    It 'leaves the elevation, stamp, and hardening commands inline' {
+    It 'keeps update elevation inline and the Store launcher unelevated' {
         $update = [System.IO.File]::ReadAllText((Join-Path $script:Root 'update_windows.cmd'))
         $store = [System.IO.File]::ReadAllText((Join-Path $script:Root 'update_windows_store.cmd'))
         $harden = [System.IO.File]::ReadAllText((Join-Path $script:Root 'harden_windows.cmd'))
         $update | Should -Match '-Command "'
-        $store | Should -Match '-Command "'
+        ($store -split '(?m)^:write_ps1', 2)[0] | Should -Not -Match 'RunAs|Request-ProcessElevation|fltmc|net session'
         $harden | Should -Match 'Checkpoint-Computer'
         $update | Should -Not -Match 'Request-ProcessElevation\.ps1'
         $harden | Should -Not -Match 'Harden-SaveState\.ps1'
@@ -164,7 +159,7 @@ Describe 'PATH cleaner' {
 
     It 'preserves REG_EXPAND_SZ when the value is written and read back' {
         $rootKey = [Microsoft.Win32.Registry]::CurrentUser
-        $sub = 'Software\WindowsRescuePathTest'
+        $sub = 'Software\WindowsRescuePathTest_' + [guid]::NewGuid()
         try {
             Set-PathState -Root $rootKey -SubKey $sub -Kind ([Microsoft.Win32.RegistryValueKind]::ExpandString) -Value '%SystemRoot%\System32'
             $state = Get-PathState -Root $rootKey -SubKey $sub
@@ -178,7 +173,7 @@ Describe 'PATH cleaner' {
 
     It 'refuses to write a PATH above the environment limit' {
         $rootKey = [Microsoft.Win32.Registry]::CurrentUser
-        $sub = 'Software\WindowsRescuePathLimit'
+        $sub = 'Software\WindowsRescuePathLimit_' + [guid]::NewGuid()
         $previous = $script:PathLimit
         $script:PathLimit = 5
         try {
@@ -193,7 +188,7 @@ Describe 'PATH cleaner' {
 
     It 'writes a cleaned user PATH and refuses to blank it' {
         $rootKey = [Microsoft.Win32.Registry]::CurrentUser
-        $sub = 'Software\WindowsRescuePathRepair'
+        $sub = 'Software\WindowsRescuePathRepair_' + [guid]::NewGuid()
         $log = Join-Path $TestDrive 'path.log'
         $script:RescueLog = $log
         try {
@@ -225,14 +220,15 @@ Describe 'Drive repair decisions' {
         $follow.PromptReboot | Should -BeFalse
     }
 
-    It 'spot-fixes NTFS only after a scan that was not clean' {
+    It 'never infers spot-fix authorization from a numeric scan exit code' {
         $clean = Get-DriveRepairPlan -FileSystem 'NTFS' -Level 'mid' -ScanExit 0
         $clean.Action | Should -Be 'done'
         $alsoClean = Get-DriveRepairPlan -FileSystem 'ntfs' -Level 'mid' -ScanExit 1
         $alsoClean.Action | Should -Be 'done'
         $dirty = Get-DriveRepairPlan -FileSystem 'NTFS' -Level 'mid' -ScanExit 3
-        $dirty.Arguments -join ' ' | Should -Be '/spotfix'
-        $dirty.PromptReboot | Should -BeTrue
+        $dirty.Action | Should -Be 'done'
+        $dirty.Arguments.Count | Should -Be 0
+        $dirty.PromptReboot | Should -BeFalse
     }
 
     It 'uses a surface scan for NTFS max and a bad-cluster scan only when asked' {
@@ -267,22 +263,11 @@ Describe 'Drive repair decisions' {
 
 Describe 'optimize_windows arguments' {
     BeforeAll {
-        $script:PreviousNorun = $env:OPTWIN_NORUN
-        $env:OPTWIN_NORUN = '1'
-        $scriptBlock = [scriptblock]::Create([System.IO.File]::ReadAllText((Get-RescueScriptPath -Name 'optimize_windows.ps1')))
-        if (Get-Module -Name RescueOptimize) { Remove-Module -Name RescueOptimize -Force }
-        $module = New-Module -Name RescueOptimize -ScriptBlock $scriptBlock
-        Import-Module -ModuleInfo $module -Force -Global -DisableNameChecking
+        $null = Import-RescueScriptFunction (Get-RescueScriptPath optimize_windows.ps1) RescueOptimize
     }
 
     AfterAll {
         Remove-Module -Name RescueOptimize -Force -ErrorAction SilentlyContinue
-        if ($null -eq $script:PreviousNorun) {
-            Remove-Item Env:OPTWIN_NORUN -ErrorAction SilentlyContinue
-        }
-        else {
-            $env:OPTWIN_NORUN = $script:PreviousNorun
-        }
     }
 
     It 'parses /all without applying tweaks' {
@@ -310,14 +295,18 @@ Describe 'optimize_windows arguments' {
         Set-RescueScriptVariable -ModuleName RescueOptimize -VariableName BaselineFile -Value $file
         Set-RescueScriptVariable -ModuleName RescueOptimize -VariableName Baseline -Value (New-Object System.Collections.Generic.List[object])
         & (Get-Module RescueOptimize) {
-            Add-Baseline -Entry @{ Key = 'Reg|one'; Type = 'Registry'; Value = 1 }
-            Add-Baseline -Entry @{ Key = 'Reg|one'; Type = 'Registry'; Value = 9 }
+            $entry = @{ Key = 'Reg|LocalMachine|fixture|one'; Type = 'Registry'; Hive = 'LocalMachine'
+                SubKey = 'fixture'; Name = 'one'; Existed = $true; Kind = 'DWord'; Value = 1 }
+            Add-Baseline -Entry $entry
+            $entry.Value = 9
+            Add-Baseline -Entry $entry
         }
         Set-RescueScriptVariable -ModuleName RescueOptimize -VariableName Baseline -Value (New-Object System.Collections.Generic.List[object])
         $count = & (Get-Module RescueOptimize) { Import-Baseline; $script:Baseline.Count }
         $count | Should -Be 1
         $key = & (Get-Module RescueOptimize) { [string]$script:Baseline[0].Key }
-        $key | Should -Be 'Reg|one'
+        $key | Should -Be 'Reg|LocalMachine|fixture|one'
+        (& (Get-Module RescueOptimize) { $script:Baseline[0].Value }) | Should -Be 1
     }
 
     It 'converts DWORD values that do not fit in a signed 32-bit integer' {
@@ -407,8 +396,9 @@ Describe 'Volume scan decisions' {
     It 'classifies scan text' {
         Test-ScanNeedsFix -Result '' | Should -Be 'empty'
         Test-ScanNeedsFix -Result 'NoErrorsFound' | Should -Be 'clean'
-        Test-ScanNeedsFix -Result 'ScanAndFixRequired' | Should -Be 'repair'
-        Test-ScanNeedsFix -Result 'ErrorsFound on the volume' | Should -Be 'repair'
+        Test-ScanNeedsFix -Result 'ScanErrorsFoundNeedSpotFix' | Should -Be 'repair'
+        Test-ScanNeedsFix -Result 'ScanAndFixRequired' | Should -Be 'unknown'
+        Test-ScanNeedsFix -Result 'ErrorsFound on the volume' | Should -Be 'unknown'
         Test-ScanNeedsFix -Result 'something else' | Should -Be 'unknown'
     }
 }
@@ -473,7 +463,7 @@ Describe 'Windows Update reset' {
         { & (Get-Module RescueReset) { Stop-IfRunning -Name 'bits' } } | Should -Throw '*did not stop*'
     }
 
-    It 'starts a stopped service and skips a disabled one' {
+    It 'verifies a service restart and reports failures' {
         $calls = @{ N = 0 }
         Set-RescueCommand -ModuleName RescueReset -CommandName Get-Service -Body {
             $calls.N++
@@ -487,7 +477,7 @@ Describe 'Windows Update reset' {
             [pscustomobject]@{ Status = 'Stopped'; StartType = 'Disabled' }
         }
         $disabled = & (Get-Module RescueReset) { Start-IfAllowed -Name 'bits' }
-        $disabled | Should -BeTrue
+        $disabled | Should -BeFalse
         Set-RescueCommand -ModuleName RescueReset -CommandName Get-Service -Body {
             [pscustomobject]@{ Status = 'Stopped'; StartType = 'Manual' }
         }
@@ -545,9 +535,10 @@ Describe 'Free space temp deletion' {
 Describe 'Certificate repair arguments' {
     It 'calls certutil with the trust-list and private-key repair verbs' {
         $text = [System.IO.File]::ReadAllText((Get-RescueScriptPath -Name 'repair_certificates.ps1'))
-        foreach ($token in @('-syncWithWU', '-generateSSTFromWU', '-verifyCTL', 'AuthRootWU', 'DisallowedWU', '-urlcache', '-PolicyCache', '-repairstore')) {
+        foreach ($token in @('-syncWithWU', '-generateSSTFromWU', '-verifyCTL', 'AuthRootWU', 'DisallowedWU', '-repairstore')) {
             $text.Contains($token) | Should -BeTrue -Because "the certificate script should contain $token"
         }
+        $text | Should -Not -Match '(?im)^\s*Invoke-Certutil[^\r\n]*-(?:urlcache|PolicyCache)'
     }
 }
 
@@ -568,9 +559,9 @@ Describe 'Drive optimization' {
             $seen.Arguments = @($ArgumentList)
             [pscustomobject]@{ ExitCode = 4 }
         }.GetNewClosure()
-        $code = & (Get-Module RescueDrives) { Invoke-Defrag -Arguments @('/C', '/O', '/H') }
+        $code = & (Get-Module RescueDrives) { Invoke-Defrag -Arguments @('T:', '/O', '/H') }
         $code | Should -Be 4
-        $seen.Arguments -join ' ' | Should -Be '/C /O /H'
+        $seen.Arguments -join ' ' | Should -Be 'T: /O /H'
     }
 
     It 'reports an unknown media type when no physical disk is returned' {
@@ -581,7 +572,8 @@ Describe 'Drive optimization' {
 
     It 'runs boot optimization only for a hard disk' {
         $text = [System.IO.File]::ReadAllText((Get-RescueScriptPath -Name 'optimize_drives.ps1'))
-        $text | Should -Match "Invoke-Defrag -Arguments @\('/C', '/O', '/H'\)"
+        $text | Should -Match 'Invoke-Defrag -Arguments @\(\$target, ''/O'', ''/H''\)'
+        $text | Should -Not -Match "Invoke-Defrag[^\r\n]*'/C'"
         $text | Should -Match '\$media -eq ''HDD'''
         $text | Should -Match "'/B'"
     }
@@ -597,7 +589,16 @@ Describe 'Network native commands' {
     }
 
     It 'returns the exit code and output of a harmless command' {
-        $result = & (Get-Module RescueNetwork) { param($Exe) Invoke-Native -FilePath $Exe -ArgumentList @('/d', '/c', 'echo rescue-net & exit 4') } $env:ComSpec
+        $definition = (Get-Command -Module RescueNetwork -Name Invoke-Native).Definition
+        $probe = 'function Invoke-Native {' + $definition + '}' + @'
+
+$r = Invoke-Native -FilePath (Join-Path ([Environment]::SystemDirectory) 'cmd.exe') -ArgumentList @('/d','/c','echo rescue-net & exit 4')
+$r | ConvertTo-Json | Set-Content -LiteralPath 'native.json'
+'@
+        $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($probe))
+        $ps = Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'
+        Invoke-RescueTestProcess $ps "-NoLogo -NoProfile -NonInteractive -EncodedCommand $encoded" $TestDrive | Should -Be 0
+        $result = Get-Content -Raw -LiteralPath (Join-Path $TestDrive 'native.json') | ConvertFrom-Json
         $result.ExitCode | Should -Be 4
         $result.Output | Should -Match 'rescue-net'
     }
@@ -641,7 +642,7 @@ Describe 'Windows Update helpers' {
         $watch = [System.Diagnostics.Stopwatch]::StartNew()
         $restart = & (Get-Module RescueWindowsUpdate) { Show-RestartCountdown -Seconds 0 }
         $watch.Stop()
-        $restart | Should -BeTrue
+        $restart | Should -BeFalse
         $watch.Elapsed.TotalSeconds | Should -BeLessThan 3
     }
 
@@ -650,28 +651,20 @@ Describe 'Windows Update helpers' {
         Set-RescueCommand -ModuleName RescueWindowsUpdate -CommandName Get-Module -Body { [pscustomobject]@{ Name = 'PSWindowsUpdate' } }
         Set-RescueCommand -ModuleName RescueWindowsUpdate -CommandName Import-Module -Body { $env:RESCUE_IMPORTED = '1' }
         Set-RescueCommand -ModuleName RescueWindowsUpdate -CommandName Install-Module -Body { throw 'should not install' }
+        Set-RescueCommand RescueWindowsUpdate Install-PackageProvider { throw 'should not install' }
         & (Get-Module RescueWindowsUpdate) { Install-WindowsUpdateModule }
         $env:RESCUE_IMPORTED | Should -Be '1'
     }
 
-    It 'trusts the gallery only while PSWindowsUpdate is installed' {
-        $log = Join-Path $TestDrive 'gallery.txt'
-        if (Test-Path -LiteralPath $log) { Remove-Item -LiteralPath $log -Force }
-        $env:RESCUE_POLICY_LOG = $log
+    It 'installs from PSGallery without changing its trust policy' {
+        $calls = [Collections.Generic.List[string]]::new()
         Set-RescueCommand -ModuleName RescueWindowsUpdate -CommandName Get-Module -Body { $null }
-        Set-RescueCommand -ModuleName RescueWindowsUpdate -CommandName Install-PackageProvider -Body { }
-        Set-RescueCommand -ModuleName RescueWindowsUpdate -CommandName Get-PSRepository -Body {
-            [pscustomobject]@{ InstallationPolicy = 'Untrusted' }
-        }
-        Set-RescueCommand -ModuleName RescueWindowsUpdate -CommandName Set-PSRepository -Body {
-            param($Name, $InstallationPolicy)
-            $null = $Name
-            Add-Content -LiteralPath $env:RESCUE_POLICY_LOG -Value $InstallationPolicy
-        }
-        Set-RescueCommand -ModuleName RescueWindowsUpdate -CommandName Install-Module -Body { }
-        Set-RescueCommand -ModuleName RescueWindowsUpdate -CommandName Import-Module -Body { }
+        Set-RescueCommand RescueWindowsUpdate Install-PackageProvider { param($Name) $calls.Add($Name) }.GetNewClosure()
+        Set-RescueCommand RescueWindowsUpdate Set-PSRepository { throw 'Trust policy must not change.' }
+        Set-RescueCommand RescueWindowsUpdate Install-Module { param($Name, $Repository) $calls.Add("$Repository/$Name") }.GetNewClosure()
+        Set-RescueCommand RescueWindowsUpdate Import-Module { param($Name) $calls.Add($Name) }.GetNewClosure()
         & (Get-Module RescueWindowsUpdate) { Install-WindowsUpdateModule }
-        [System.IO.File]::ReadAllLines($log) | Should -Be @('Trusted', 'Untrusted')
+        $calls -join ',' | Should -Be 'NuGet,PSGallery/PSWindowsUpdate,PSWindowsUpdate'
     }
 }
 
@@ -689,6 +682,8 @@ Describe 'Store helpers' {
         Set-RescueCommand -ModuleName RescueStore -CommandName Update-StoreAppViaWinGet -Body { throw 'WinGet should not run' }
         Set-RescueCommand -ModuleName RescueStore -CommandName Update-StoreAppLegacy -Body { throw 'legacy should not run' }
         Set-RescueCommand -ModuleName RescueStore -CommandName Add-AppxPackage -Body { throw 'registration should not run' }
+        Set-RescueCommand RescueStore Start-Process { throw 'wsreset should not run' }
+        Set-RescueCommand RescueStore Get-AppxPackage { throw 'package query should not run' }
         $updated = & (Get-Module RescueStore) { Update-StoreApp -WhatIf }
         $repaired = & (Get-Module RescueStore) { Repair-WindowsStore -WhatIf }
         $updated | Should -BeFalse
@@ -702,7 +697,7 @@ Describe 'Store helpers' {
         $updated | Should -BeFalse
     }
 
-    It 'recommends repair only when the health check finds a critical problem' {
+    It 'recommends repair for a missing package or multiple minor issues, not a healthy Store' {
         Set-RescueCommand -ModuleName RescueStore -CommandName Get-AppxPackage -Body { $null }
         Set-RescueCommand -ModuleName RescueStore -CommandName Test-Path -Body { $true }
         Set-RescueCommand -ModuleName RescueStore -CommandName Get-Service -Body {
@@ -715,6 +710,8 @@ Describe 'Store helpers' {
         }
         $healthy = & (Get-Module RescueStore) { Test-WindowsStoreHealth }
         $healthy | Should -BeFalse
+        Set-RescueCommand RescueStore Test-Path { $false }
+        (& (Get-Module RescueStore) { Test-WindowsStoreHealth }) | Should -BeTrue
     }
 }
 
@@ -741,32 +738,37 @@ Describe 'Print queue helpers' {
 }
 
 Describe 'Inline command behavior' {
-    It 'reports a denied elevation' {
-        $env:SCRIPT_PATH = 'C:\WindowsRescue\update_windows.cmd'
-        $env:SCRIPT_ARGS = ''
-        $result = @(Invoke-RescueInline -Path (Join-Path $script:Root 'ps\Request-ProcessElevation.ps1') -Prelude {
-                function Start-Process { throw 'denied' }
-            })
-        $result[-1] | Should -Be 1
-        ($result -join ' ') | Should -Match 'denied'
-    }
-
-    It 'builds the elevation argument list' {
-        $env:SCRIPT_PATH = 'C:\WindowsRescue\update_windows.cmd'
-        $env:SCRIPT_ARGS = '/includedrivers'
-        $record = Join-Path $TestDrive 'elevation.txt'
-        $env:RESCUE_ELEVATION_LOG = $record
-        Invoke-RescueInline -Path (Join-Path $script:Root 'ps\Request-ProcessElevation.ps1') -Prelude {
-            function Start-Process {
-                param($FilePath, $Verb, $ArgumentList)
-                $line = '{0}|{1}|{2}' -f $FilePath, $Verb, ($ArgumentList -join ' ')
-                Set-Content -LiteralPath $env:RESCUE_ELEVATION_LOG -Value $line
-            }
-        } | Should -Be 0
-        $logged = [System.IO.File]::ReadAllText($record)
-        $logged | Should -Match ([regex]::Escape($env:ComSpec))
-        $logged | Should -Match 'RunAs'
-        $logged | Should -Match 'call "C:\\WindowsRescue\\update_windows.cmd" /includedrivers'
+    It 'propagates <Expected> from a quoted non-elevated fixture or canceled launch' -ForEach @(
+        @{ Cancel = 'no'; Expected = 3010; Options = '/includedrivers' }
+        @{ Cancel = 'no'; Expected = 3010; Options = '' }
+        @{ Cancel = 'yes'; Expected = 1223; Options = '/includedrivers' }
+    ) {
+        $fixture = Join-Path $TestDrive 'probe & argument check.cmd'
+        $record = Join-Path $TestDrive ('trace ' + [guid]::NewGuid())
+        [IO.File]::WriteAllLines($fixture, @('@echo off', 'if not "%~2"=="" exit /b 91', '> "%TRACE_FILE%" echo([%~1]', 'exit /b 3010'))
+        # Exercise cmd.exe's actual quoting and exit codes, never the RunAs verb.
+        $stub = @'
+function Start-Process {
+    param($FilePath,$Verb,$ArgumentList,[switch]$Wait,[switch]$PassThru)
+    if ($FilePath -ne (Join-Path ([Environment]::SystemDirectory) 'cmd.exe')) { throw 'Unexpected executable.' }
+    if ($Verb -ne 'RunAs' -or -not $Wait -or -not $PassThru) { throw 'Unexpected launch contract.' }
+    if ($env:CANCEL_LAUNCH -eq 'yes') { throw [ComponentModel.Win32Exception]::new(1223) }
+    $info = [Diagnostics.ProcessStartInfo]::new($FilePath, $ArgumentList)
+    $info.UseShellExecute = $false
+    $child = [Diagnostics.Process]::Start($info)
+    try {
+        if (-not $child.WaitForExit(5000)) { $child.Kill(); throw 'Fixture did not exit.' }
+        @{ExitCode = $child.ExitCode}
+    } finally { $child.Dispose() }
+}
+'@
+        $body = $stub + "`r`n" + [IO.File]::ReadAllText((Join-Path $script:Root 'ps\Request-ProcessElevation.ps1'))
+        $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($body))
+        $environment = @{ SCRIPT_PATH = $fixture; SCRIPT_ARGS = $Options; TRACE_FILE = $record; CANCEL_LAUNCH = $Cancel }
+        $powershell = Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'
+        Invoke-RescueTestProcess $powershell "-NoLogo -NoProfile -NonInteractive -EncodedCommand $encoded" $TestDrive $environment | Should -Be $Expected
+        if ($Cancel -eq 'yes') { [IO.File]::Exists($record) | Should -BeFalse }
+        else { [IO.File]::ReadAllText($record).TrimEnd() | Should -BeExactly "[$Options]" }
     }
 
     It 'prints both timestamp formats' {
@@ -849,7 +851,7 @@ Describe 'Hardening command behavior' {
         $saved | Should -Match 'Local users'
     }
 
-    It 'records an unavailable Defender preference and still exits 0' {
+    It 'records an unavailable Defender preference without marking it backed up' {
         $backup = Join-Path $TestDrive 'backup-unavailable'
         New-Item -ItemType Directory -Path $backup | Out-Null
         $env:BACKUP_DIR = $backup
@@ -859,7 +861,8 @@ Describe 'Hardening command behavior' {
             function Get-WindowsOptionalFeature { throw 'feature missing' }
             function Get-LocalUser { throw 'users missing' }
         }
-        $code | Should -Be 0
+        $code | Should -Be 1
+        Test-Path (Join-Path $backup 'Get-MpPreference.saved') | Should -BeFalse
         $saved = [System.IO.File]::ReadAllText((Join-Path $backup 'prior_state_powershell.txt'))
         $saved | Should -Match 'unavailable: defender missing'
     }
@@ -940,6 +943,7 @@ Describe 'Hardening command behavior' {
         }
         @($stuck)[-1] | Should -Be 2
         $broken = @(Invoke-RescueInline -Path (Join-Path $script:Root 'ps\Harden-Smb1Server.ps1') -Prelude {
+                function Get-SmbServerConfiguration { [pscustomobject]@{ EnableSMB1Protocol = $true } }
                 function Set-SmbServerConfiguration { throw 'access denied' }
             })
         $broken[-1] | Should -Be 1
@@ -984,7 +988,10 @@ Describe 'Hardening command behavior' {
     It 'sets NetBIOS off and reports an adapter that rejects the change' {
         $env:RESCUE_NETBIOS = '0'
         $ok = Invoke-RescueInline -Path (Join-Path $script:Root 'ps\Harden-DisableNetBios.ps1') -Prelude {
-            function Get-ChildItem { [pscustomobject]@{ PSChildName = 'Tcpip_{1}'; PSPath = 'HKLM:\stub' } }
+            function Get-ChildItem {
+                $key = [pscustomobject]@{ PSChildName = 'Tcpip_{1}'; PSPath = 'HKLM:\stub' }
+                $key | Add-Member ScriptMethod GetValue { 1 } -PassThru
+            }
             function Set-ItemProperty { $env:RESCUE_NETBIOS = '1' }
             function Get-CimInstance { [pscustomobject]@{ Description = 'Ethernet' } }
             function Invoke-CimMethod { [pscustomobject]@{ ReturnValue = 0 } }
@@ -992,7 +999,7 @@ Describe 'Hardening command behavior' {
         @($ok)[-1] | Should -Be 0
         $env:RESCUE_NETBIOS | Should -Be '1'
         $rejected = Invoke-RescueInline -Path (Join-Path $script:Root 'ps\Harden-DisableNetBios.ps1') -Prelude {
-            function Get-ChildItem { [pscustomobject]@{ PSChildName = 'Tcpip_{1}'; PSPath = 'HKLM:\stub' } }
+            function Get-ChildItem { @() }
             function Set-ItemProperty { }
             function Get-CimInstance { [pscustomobject]@{ Description = 'Ethernet' } }
             function Invoke-CimMethod { [pscustomobject]@{ ReturnValue = 5 } }

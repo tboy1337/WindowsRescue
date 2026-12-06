@@ -1,6 +1,5 @@
-# Refresh the certificate trust lists from Windows Update and repair private-key
-# links in the local computer Personal store. certutil verbs are used with the
-# arguments documented by Microsoft.
+# Download and verify Windows Update trust lists, request an update if the
+# effective caches differ, and repair Personal-store key associations.
 $ErrorActionPreference = 'Stop'
 
 function Write-RescueLog {
@@ -16,80 +15,129 @@ function Invoke-Certutil {
     param([Parameter(Mandatory)][string[]]$Arguments)
     $certutil = Join-Path $env:SystemRoot 'System32\certutil.exe'
     Write-RescueLog -Level 'INFO' -Message ("certutil {0}" -f ($Arguments -join ' '))
-    & $certutil @Arguments
+    & $certutil @Arguments | Out-Host
     $code = $LASTEXITCODE
     if ($code -ne 0) {
-        throw ("certutil {0} failed with exit code {1}." -f ($Arguments -join ' '), $code)
+        $failure = [InvalidOperationException]::new(("certutil {0} failed with exit code {1}." -f ($Arguments -join ' '), $code))
+        $failure.Data['CertutilExitCode'] = $code
+        throw $failure
     }
 }
 
-$dir = Join-Path $env:SystemRoot 'Logs\WindowsRescue'
-if (-not (Test-Path -LiteralPath $dir)) {
-    New-Item -ItemType Directory -Path $dir -Force | Out-Null
-}
-$script:RescueLog = Join-Path $dir ('certificates_{0}.log' -f (Get-Date -Format 'yyyyMMdd_HHmmss'))
-$work = Join-Path $env:TEMP ('windowsrescue_certs_{0}' -f [guid]::NewGuid().ToString('N'))
-New-Item -ItemType Directory -Path $work | Out-Null
-$failed = $false
-try {
-    try {
-        Invoke-Certutil -Arguments @('-syncWithWU', $work)
-    }
-    catch {
-        $failed = $true
-        Write-RescueLog -Level 'ERROR' -Message $_.Exception.Message
-    }
-    $sst = Join-Path $work 'authroot.sst'
-    try {
-        Invoke-Certutil -Arguments @('-generateSSTFromWU', $sst)
-    }
-    catch {
-        $failed = $true
-        Write-RescueLog -Level 'ERROR' -Message $_.Exception.Message
-    }
-    foreach ($ctl in @('AuthRootWU', 'DisallowedWU')) {
+function Update-EffectiveTrustList {
+    param([string]$Work, [ValidateSet('AuthRootWU', 'DisallowedWU')][string]$List)
+    if ($List -eq 'AuthRootWU') { $cab = 'authrootstl.cab'; $file = 'authroot.stl'; $value = 'EncodedCtl' }
+    else { $cab = 'disallowedcertstl.cab'; $file = 'disallowedcert.stl'; $value = 'DisallowedCertEncodedCtl' }
+    $expand = Join-Path $env:SystemRoot 'System32\expand.exe'
+    & $expand (Join-Path $Work $cab) "-F:$file" $Work | Out-Host
+    if ($LASTEXITCODE -ne 0) { throw "Cannot extract $file from $cab (exit $LASTEXITCODE)." }
+    $download = [IO.File]::ReadAllBytes((Join-Path $Work $file))
+    if (-not $download.Length) { throw "Synchronized $file is empty." }
+    $reference = [Convert]::ToBase64String($download)
+    foreach ($attempt in 0, 1) {
         try {
-            Invoke-Certutil -Arguments @('-verifyCTL', $ctl, '-f')
+            $effective = (Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\SystemCertificates\AuthRoot\AutoUpdate' -ErrorAction Stop).$value
+        }
+        catch [Management.Automation.ItemNotFoundException] { $effective = $null }
+        if ($effective -is [byte[]] -and [Convert]::ToBase64String($effective) -ceq $reference) { return }
+        if ($attempt -eq 0) {
+            # Use the registry-backed verb, not AuthRootWU/DisallowedWU; let
+            # Windows decide whether its policy allows a cache update.
+            Invoke-Certutil -Arguments @('-f', '-verifyCTL', $List.Replace('WU', ''))
+        }
+    }
+    throw "Effective $List does not match the synchronized list. Check the Windows automatic CTL updater and its policy."
+}
+
+function Invoke-CertificateRepair {
+    $dir = Join-Path $env:SystemRoot 'Logs\WindowsRescue'
+    if (-not (Test-Path -LiteralPath $dir)) {
+        New-Item -ItemType Directory -Path $dir -Force | Out-Null
+    }
+    $script:RescueLog = Join-Path $dir ('certificates_{0}.log' -f (Get-Date -Format 'yyyyMMdd_HHmmss'))
+    $work = Join-Path $dir ('windowsrescue_certs_{0}' -f [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $work | Out-Null
+    $failed = $false
+    $synced = $false
+    try {
+        try {
+            Invoke-Certutil -Arguments @('-syncWithWU', $work)
+            $synced = $true
         }
         catch {
             $failed = $true
             Write-RescueLog -Level 'ERROR' -Message $_.Exception.Message
         }
-    }
-    try {
-        Invoke-Certutil -Arguments @('-urlcache', '*', 'delete')
-    }
-    catch {
-        $failed = $true
-        Write-RescueLog -Level 'ERROR' -Message $_.Exception.Message
-    }
-    try {
-        Invoke-Certutil -Arguments @('-PolicyCache', 'delete')
-    }
-    catch {
-        $failed = $true
-        Write-RescueLog -Level 'ERROR' -Message $_.Exception.Message
-    }
-    $certificates = @(Get-ChildItem -Path 'Cert:\LocalMachine\My' -ErrorAction SilentlyContinue | Where-Object { $_.HasPrivateKey })
-    if ($certificates.Count -eq 0) {
-        Write-RescueLog -Level 'INFO' -Message 'No local-computer Personal certificates have a private key to repair.'
-    }
-    foreach ($certificate in $certificates) {
+        $sst = Join-Path $work 'authroot.sst'
         try {
-            Invoke-Certutil -Arguments @('-repairstore', 'My', $certificate.Thumbprint)
+            Invoke-Certutil -Arguments @('-generateSSTFromWU', $sst)
         }
         catch {
             $failed = $true
             Write-RescueLog -Level 'ERROR' -Message $_.Exception.Message
         }
+        foreach ($ctl in @('AuthRootWU', 'DisallowedWU')) {
+            try {
+                Invoke-Certutil -Arguments @('-f', '-verifyCTL', $ctl)
+            }
+            catch {
+                $failed = $true
+                Write-RescueLog -Level 'ERROR' -Message ("Fresh {0} verification failed: {1}" -f $ctl, $_.Exception.Message)
+                try {
+                    Invoke-Certutil -Arguments @('-verifyCTL', $ctl)
+                    Write-RescueLog -Level 'INFO' -Message "Cached $ctl verified; freshness was not established."
+                }
+                catch { Write-RescueLog -Level 'WARN' -Message ("Cached {0} verification also failed: {1}" -f $ctl, $_.Exception.Message) }
+            }
+            if ($synced) {
+                try {
+                    Update-EffectiveTrustList -Work $work -List $ctl
+                    Write-RescueLog -Level 'OK' -Message "Effective $ctl matches the synchronized Windows Update list."
+                }
+                catch { $failed = $true; Write-RescueLog -Level 'ERROR' -Message $_.Exception.Message }
+            }
+        }
+        # -urlcache and -PolicyCache deletion would discard unrelated cached data
+        # and remove the offline fallback even when Windows Update was unavailable.
+        $certificates = @(Get-ChildItem -Path 'Cert:\LocalMachine\My' -ErrorAction Stop | Where-Object { -not $_.HasPrivateKey })
+        if ($certificates.Count -eq 0) {
+            Write-RescueLog -Level 'INFO' -Message 'No local-computer Personal certificates are missing a private-key association.'
+        }
+        foreach ($certificate in $certificates) {
+            try {
+                Invoke-Certutil -Arguments @('-silent', '-repairstore', 'My', $certificate.Thumbprint)
+            }
+            catch {
+                # NTE_NOT_FOUND from this per-certificate key search means no
+                # matching key was found. Other provider/store errors matter.
+                if ($_.Exception.Data['CertutilExitCode'] -eq -2146893807) {
+                    Write-RescueLog -Level 'INFO' -Message "No matching private key found for $($certificate.Thumbprint); left unchanged."
+                    continue
+                }
+                $failed = $true
+                Write-RescueLog -Level 'ERROR' -Message $_.Exception.Message
+            }
+        }
     }
-}
-finally {
-    if (Test-Path -LiteralPath $work) {
-        Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
+    catch {
+        $failed = $true
+        Write-RescueLog -Level 'ERROR' -Message ("Certificate inspection failed: {0}" -f $_.Exception.Message)
     }
+    finally {
+        if (Test-Path -LiteralPath $work) {
+            try {
+                Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction Stop
+            }
+            catch {
+                $failed = $true
+                Write-RescueLog -Level 'ERROR' -Message ("Could not remove scratch folder {0}: {1}" -f $work, $_.Exception.Message)
+            }
+        }
+    }
+    Write-RescueLog -Level 'INFO' -Message ("Log: {0}" -f $script:RescueLog)
+    if ($failed) { return 1 }
+    Write-RescueLog -Level 'OK' -Message 'Certificate repair finished.'
+    return 0
 }
-Write-RescueLog -Level 'INFO' -Message ("Log: {0}" -f $script:RescueLog)
-if ($failed) { exit 1 }
-Write-RescueLog -Level 'OK' -Message 'Certificate repair finished.'
-exit 0
+
+if ($MyInvocation.InvocationName -ne '.') { exit (Invoke-CertificateRepair) }

@@ -1,26 +1,13 @@
 @echo off
-setlocal
-
-cd /d "%SystemDrive%" >nul 2>&1
-if %errorlevel% neq 0 (
-    echo Failed to change to %SystemDrive%.  Error code: %errorlevel%
-)
-
-if "%~1"=="" (
-    echo Usage: %~nx0 Your message here
-    echo Example: %~nx0 Hello, this is a test message
-    timeout /t 10 /nobreak
+setlocal EnableExtensions DisableDelayedExpansion
+set "ERRORLEVEL="
+set "NODEFAULTCURRENTDIRECTORYINEXEPATH=1"
+cd /d "%SystemRoot%\System32" || exit /b 1
+if not defined TTS_MESSAGE (
+    rem Only the fixed ASCII usage message goes to stderr, never the supplied text.
+    rem LINT:IGNORE W011
+    echo Set TTS_MESSAGE to the text to speak. 1>&2
     exit /b 1
 )
-
-set "TTS_MESSAGE=%*"
-
-powershell -NoProfile -Command "Add-Type -AssemblyName System.Speech; (New-Object System.Speech.Synthesis.SpeechSynthesizer).Speak($env:TTS_MESSAGE)"
-if %errorlevel% neq 0 (
-    echo Failed to speak message.  Error code: %errorlevel%
-    endlocal
-    exit /b 1
-)
-
-endlocal
-exit /b 0
+"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -Command "$ErrorActionPreference = 'Stop'; if ([string]::IsNullOrWhiteSpace($env:TTS_MESSAGE)) { throw 'Set TTS_MESSAGE to the text to speak.' }; Add-Type -AssemblyName System.Speech; $voice = New-Object System.Speech.Synthesis.SpeechSynthesizer; try { $voice.Speak($env:TTS_MESSAGE) } finally { if ($voice -is [IDisposable]) { $voice.Dispose() } }"
+exit /b %ERRORLEVEL%

@@ -8,13 +8,14 @@ function Write-RescueLog {
     $line = '{0} [{1}] {2}' -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $Level, $Message
     Write-Host $line
     if ($script:RescueLog) {
-        Add-Content -LiteralPath $script:RescueLog -Value $line -Encoding UTF8
+        try { Add-Content -LiteralPath $script:RescueLog -Value $line -Encoding UTF8 -ErrorAction Stop }
+        catch { Write-Warning "Cannot append to reset log: $_" }
     }
 }
 
 function Stop-IfRunning {
     param([Parameter(Mandatory)][string]$Name)
-    $service = Get-Service -Name $Name -ErrorAction SilentlyContinue
+    $service = Get-Service -Name $Name -ErrorAction Stop
     if (-not $service) {
         Write-RescueLog -Level 'INFO' -Message "Service $Name is not installed."
         return
@@ -23,7 +24,7 @@ function Stop-IfRunning {
         Write-RescueLog -Level 'INFO' -Message "Service $Name is already stopped."
         return
     }
-    Stop-Service -Name $Name -Force -ErrorAction Stop
+    Stop-Service -Name $Name -Confirm:$false -ErrorAction Stop
     $service.Refresh()
     if ((Get-Service -Name $Name).Status -ne 'Stopped') {
         throw "Service $Name did not stop."
@@ -33,14 +34,7 @@ function Stop-IfRunning {
 
 function Start-IfAllowed {
     param([Parameter(Mandatory)][string]$Name)
-    $service = Get-Service -Name $Name -ErrorAction SilentlyContinue
-    if (-not $service) {
-        return $true
-    }
-    if ($service.StartType -eq 'Disabled') {
-        Write-RescueLog -Level 'WARN' -Message "Service $Name is disabled, so it was not started."
-        return $true
-    }
+    $service = Get-Service -Name $Name -ErrorAction Stop
     if ($service.Status -eq 'Running') {
         Write-RescueLog -Level 'OK' -Message "Service $Name is already running."
         return $true
@@ -90,6 +84,139 @@ function Restore-UpdateFolder {
     Write-RescueLog -Level 'OK' -Message "Restored $Original"
 }
 
+function Get-CacheStartMode {
+    param([string]$Name)
+    $service = Get-CimInstance -ClassName Win32_Service -Filter "Name='$Name'" -ErrorAction Stop
+    switch ($service.StartMode) {
+        'Disabled' { return 'disabled' }
+        'Manual' { return 'demand' }
+        'Auto' {
+            if ($null -eq $service.DelayedAutoStart) { throw "Cannot determine delayed start for $Name." }
+            if ($service.DelayedAutoStart) { return 'delayed-auto' }
+            return 'auto'
+        }
+        default { throw "Cannot preserve startup mode for $Name." }
+    }
+}
+
+function Set-CacheStartMode {
+    param([string]$Name, [string]$Mode)
+    & (Join-Path ([Environment]::SystemDirectory) 'sc.exe') config $Name start= $Mode | Out-Host
+    if ($LASTEXITCODE -ne 0) { throw "Cannot set $Name startup to $Mode (sc.exe exit $LASTEXITCODE)." }
+}
+
+function Protect-CacheMove {
+    param([array]$Services, [hashtable]$Modes, [hashtable]$Held)
+    foreach ($name in $Services) {
+        $mode = Get-CacheStartMode $name
+        if ($mode -eq 'disabled' -and ($Held.ContainsKey($name) -or $Modes[$name] -eq 'disabled')) { continue }
+        if ($mode -ne $Modes[$name]) { throw "Concurrent change to startup mode of $name; leaving it alone." }
+        $Held[$name] = $true
+        Set-CacheStartMode $name 'disabled'
+    }
+}
+
+function Restore-CacheStartMode {
+    param([hashtable]$Modes, [hashtable]$Held)
+    foreach ($name in @($Held.Keys)) {
+        try {
+            $current = Get-CacheStartMode $name
+            if ($current -eq 'disabled') { Set-CacheStartMode $name $Modes[$name] }
+            elseif ($current -ne $Modes[$name]) { throw "Startup mode changed independently: $current" }
+            $Held.Remove($name)
+        }
+        catch { Write-Warning "Unable to restore startup mode of ${name}: $_" }
+    }
+    if ($Held.Count) { throw 'Some service startup modes could not be restored.' }
+}
+
+function Invoke-UpdateCacheReset {
+    param([Parameter(Mandatory)][string]$WindowsDirectory)
+    $services = @('wuauserv', 'bits', 'cryptsvc', 'msiserver')
+    $paths = @((Join-Path $WindowsDirectory 'SoftwareDistribution'), (Join-Path $WindowsDirectory 'System32\catroot2'))
+    $owned = @()
+    $running = @()
+    $backups = @{}
+    $modes = @{}
+    $held = @{}
+    $committed = $false
+    $keepJournal = $false
+    $dir = Join-Path $WindowsDirectory 'Logs\WindowsRescue'
+    $null = [IO.Directory]::CreateDirectory($dir)
+    $journal = Join-Path $dir 'cache-reset-recovery.json'
+    # CreateNew excludes concurrent resets. On abrupt termination the baseline
+    # survives for manual recovery; never overwrite it with already-disabled modes.
+    try { $stream = [IO.File]::Open($journal, 'CreateNew', 'Write', 'Read') }
+    catch {
+        if ([IO.File]::Exists($journal)) {
+            throw "Another reset is active or was interrupted. Check $journal and restore its service baseline before retrying."
+        }
+        throw
+    }
+    try {
+        foreach ($name in $services) {
+            $service = Get-Service -Name $name -ErrorAction Stop
+            $modes[$name] = Get-CacheStartMode $name
+            if ($service.Status -eq 'Stopped') { continue }
+            if ($service.Status -ne 'Running' -or $modes[$name] -eq 'disabled') {
+                throw "Cannot safely restore the initial state of $name."
+            }
+            $running += $name
+        }
+        $data = [Text.Encoding]::UTF8.GetBytes((@{ StartModes=$modes; Running=$running } | ConvertTo-Json))
+        $stream.Write($data, 0, $data.Length)
+        $stream.Flush($true)
+        Protect-CacheMove $services $modes $held
+        foreach ($name in $running) {
+            $owned += $name
+            Stop-IfRunning -Name $name
+        }
+        foreach ($name in $services) {
+            if ((Get-Service -Name $name -ErrorAction Stop).Status -ne 'Stopped') {
+                throw "$name is not quiescent; caches were not renamed."
+            }
+        }
+        foreach ($path in $paths) { $backups[$path] = Rename-UpdateFolder -Path $path }
+        Restore-CacheStartMode $modes $held
+        foreach ($name in @('cryptsvc', 'bits', 'wuauserv', 'msiserver')) {
+            if ($name -in $owned -and -not (Start-IfAllowed -Name $name)) { throw "Could not restart $name." }
+        }
+        $committed = $true
+    }
+    finally {
+        if (-not $committed) {
+            if (@($backups.Values | Where-Object { $_ }).Count -gt 0) {
+                $safe = $true
+                try { Protect-CacheMove $services $modes $held }
+                catch { $safe = $false; Write-Warning "Cannot guard rollback: $_" }
+                foreach ($name in $services) {
+                    if (-not $safe) { break }
+                    try {
+                        if ($name -in $owned) { Stop-IfRunning -Name $name }
+                        if ((Get-Service -Name $name -ErrorAction Stop).Status -ne 'Stopped') { throw "$name is not stopped" }
+                    }
+                    catch { $safe = $false; Write-Warning "Rollback: $_" }
+                }
+                foreach ($path in $paths) {
+                    if (-not $backups[$path]) { continue }
+                    if (-not $safe) { Write-Warning "Retaining backup: $($backups[$path])"; continue }
+                    try { Restore-UpdateFolder -Backup $backups[$path] -Original $path }
+                    catch { Write-Warning "Restore failed for $($backups[$path]): $_" }
+                }
+            }
+            try { Restore-CacheStartMode $modes $held }
+            catch { $keepJournal = $true; Write-Warning "$_ Baseline: $journal" }
+            foreach ($name in @('cryptsvc', 'bits', 'wuauserv', 'msiserver')) {
+                if ($name -notin $owned) { continue }
+                try { if (-not (Start-IfAllowed -Name $name)) { throw "$name remains stopped" } }
+                catch { $keepJournal = $true; Write-Warning "Service recovery failed: $_ Baseline: $journal" }
+            }
+        }
+        $stream.Dispose()
+        if (-not $keepJournal) { [IO.File]::Delete($journal) }
+    }
+}
+
 $dir = Join-Path $env:SystemRoot 'Logs\WindowsRescue'
 if (-not (Test-Path -LiteralPath $dir)) {
     New-Item -ItemType Directory -Path $dir -Force | Out-Null
@@ -98,85 +225,11 @@ $script:RescueLog = Join-Path $dir ('windowsupdate_reset_{0}.log' -f (Get-Date -
 Write-RescueLog -Level 'INFO' -Message 'Windows Update reset started. Download folders are renamed, not deleted.'
 
 try {
-    $jobs = @(Get-BitsTransfer -AllUsers -ErrorAction SilentlyContinue)
-    foreach ($job in $jobs) {
-        Remove-BitsTransfer -BitsJob $job -Confirm:$false -ErrorAction SilentlyContinue
-    }
-    Write-RescueLog -Level 'INFO' -Message ("BITS jobs removed: {0}" -f $jobs.Count)
+    Invoke-UpdateCacheReset -WindowsDirectory $env:SystemRoot
+    Write-RescueLog -Level 'OK' -Message 'Update caches reset; BITS jobs were preserved.'
+    exit 0
 }
 catch {
-    Write-RescueLog -Level 'WARN' -Message ("BITS job cleanup failed: {0}" -f $_.Exception.Message)
-}
-
-$services = @('wuauserv', 'bits', 'cryptsvc', 'msiserver')
-try {
-    foreach ($serviceName in $services) {
-        Stop-IfRunning -Name $serviceName
-    }
-}
-catch {
-    Write-RescueLog -Level 'ERROR' -Message ("A service could not be stopped, so no folders were renamed: {0}" -f $_.Exception.Message)
-    foreach ($serviceName in $services) {
-        [void](Start-IfAllowed -Name $serviceName)
-    }
+    Write-RescueLog -Level 'ERROR' -Message $_.Exception.Message
     exit 1
 }
-
-$queue = Join-Path $env:ALLUSERSPROFILE 'Microsoft\Network\Downloader'
-if (Test-Path -LiteralPath $queue) {
-    Get-ChildItem -LiteralPath $queue -Filter 'qmgr*.dat' -Force -ErrorAction SilentlyContinue | ForEach-Object {
-        try {
-            Remove-Item -LiteralPath $_.FullName -Force -ErrorAction Stop
-            Write-RescueLog -Level 'OK' -Message ("Removed {0}" -f $_.FullName)
-        }
-        catch {
-            Write-RescueLog -Level 'WARN' -Message ("Could not remove {0}: {1}" -f $_.FullName, $_.Exception.Message)
-        }
-    }
-}
-
-$software = Join-Path $env:SystemRoot 'SoftwareDistribution'
-$catalog = Join-Path $env:SystemRoot 'System32\catroot2'
-$softwareBackup = $null
-$catalogBackup = $null
-try {
-    $softwareBackup = Rename-UpdateFolder -Path $software
-    $catalogBackup = Rename-UpdateFolder -Path $catalog
-}
-catch {
-    Write-RescueLog -Level 'ERROR' -Message ("Rename failed: {0}" -f $_.Exception.Message)
-    Restore-UpdateFolder -Backup $catalogBackup -Original $catalog
-    Restore-UpdateFolder -Backup $softwareBackup -Original $software
-    foreach ($serviceName in $services) {
-        [void](Start-IfAllowed -Name $serviceName)
-    }
-    exit 1
-}
-
-$startFailed = $false
-foreach ($serviceName in @('cryptsvc', 'bits', 'wuauserv', 'msiserver')) {
-    if (-not (Start-IfAllowed -Name $serviceName)) {
-        $startFailed = $true
-    }
-}
-if ($startFailed) {
-    Write-RescueLog -Level 'ERROR' -Message 'A required service did not start. Restoring the renamed folders.'
-    foreach ($serviceName in $services) {
-        try {
-            Stop-IfRunning -Name $serviceName
-        }
-        catch {
-            Write-RescueLog -Level 'WARN' -Message ("Could not stop {0} before restoring the update folders: {1}" -f $serviceName, $_.Exception.Message)
-        }
-    }
-    Restore-UpdateFolder -Backup $catalogBackup -Original $catalog
-    Restore-UpdateFolder -Backup $softwareBackup -Original $software
-    foreach ($serviceName in @('cryptsvc', 'bits', 'wuauserv', 'msiserver')) {
-        [void](Start-IfAllowed -Name $serviceName)
-    }
-    exit 1
-}
-
-Write-RescueLog -Level 'OK' -Message 'Windows Update components were reset. Restart Windows before the next update check.'
-Write-RescueLog -Level 'INFO' -Message ("Log: {0}" -f $script:RescueLog)
-exit 0

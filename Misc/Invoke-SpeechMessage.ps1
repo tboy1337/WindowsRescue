@@ -1,1 +1,1 @@
-Add-Type -AssemblyName System.Speech; (New-Object System.Speech.Synthesis.SpeechSynthesizer).Speak($env:TTS_MESSAGE)
+$ErrorActionPreference = 'Stop'; if ([string]::IsNullOrWhiteSpace($env:TTS_MESSAGE)) { throw 'Set TTS_MESSAGE to the text to speak.' }; Add-Type -AssemblyName System.Speech; $voice = New-Object System.Speech.Synthesis.SpeechSynthesizer; try { $voice.Speak($env:TTS_MESSAGE) } finally { if ($voice -is [IDisposable]) { $voice.Dispose() } }

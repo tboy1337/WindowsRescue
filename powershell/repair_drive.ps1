@@ -3,11 +3,11 @@
 param(
     [Parameter(Position = 0)]
     [ValidateSet('quick', 'mid', 'max')]
-    [string]$Level = 'quick'
+    [string]$Level = 'quick',
+    [Alias('WhatIf')][switch]$DryRun
 )
 
 $ErrorActionPreference = 'Stop'
-$script:RepairLevel = $Level
 
 function Get-DriveRepairPlan {
     <#
@@ -23,7 +23,7 @@ function Get-DriveRepairPlan {
     )
     $normalized = $FileSystem.Trim().ToUpperInvariant()
     $isNtfs = $normalized -eq 'NTFS'
-    $isFat = $normalized.StartsWith('FAT')
+    $isFat = @('FAT', 'FAT16', 'FAT32') -contains $normalized
     if (-not $isNtfs -and -not $isFat) {
         return [pscustomobject]@{
             Action       = 'unsupported'
@@ -33,27 +33,19 @@ function Get-DriveRepairPlan {
         }
     }
     $clean = $ScanExit -eq 0 -or $ScanExit -eq 1
-    if ($ScanExit -ge 0) {
+    if ($PSBoundParameters.ContainsKey('ScanExit')) {
         if ($clean -or $Level -eq 'quick') {
             $message = if ($clean) {
                 'No offline repair is required.'
             }
             else {
-                'Problems remain. Run the mid repair to schedule an offline fix. This quick check does not restart the PC.'
+                "The scan returned $ScanExit; this is not proof of repairable corruption. Inspect the scan output."
             }
             return [pscustomobject]@{
                 Action       = 'done'
                 Arguments    = @()
                 PromptReboot = $false
                 Message      = $message
-            }
-        }
-        if ($isNtfs -and $Level -eq 'mid') {
-            return [pscustomobject]@{
-                Action       = 'chkdsk'
-                Arguments    = @('/spotfix')
-                PromptReboot = $true
-                Message      = 'Offline spot fix of problems found by the scan.'
             }
         }
         return [pscustomobject]@{
@@ -130,48 +122,35 @@ function Confirm-Repair {
 
 function Invoke-Chkdsk {
     param(
-        [Parameter(Mandatory)][string[]]$Arguments,
-        [switch]$AnswerYes
+        [Parameter(Mandatory)][string[]]$Arguments
     )
-    $chkdsk = Join-Path $env:SystemRoot 'System32\chkdsk.exe'
-    $yesFile = $null
-    try {
-        $start = @{
-            FilePath     = $chkdsk
-            ArgumentList = $Arguments
-            Wait         = $true
-            PassThru     = $true
-            NoNewWindow  = $true
-        }
-        if ($AnswerYes) {
-            $yesFile = Join-Path $env:TEMP ('windowsrescue_chkdsk_yes_{0}.txt' -f [guid]::NewGuid().ToString('N'))
-            [IO.File]::WriteAllText($yesFile, "Y`r`n")
-            $start['RedirectStandardInput'] = $yesFile
-        }
-        Write-RescueLog -Level 'INFO' -Message ("Running chkdsk {0}" -f ($Arguments -join ' '))
-        $process = Start-Process @start
-        return [int]$process.ExitCode
-    }
-    finally {
-        if ($yesFile -and (Test-Path -LiteralPath $yesFile)) {
-            Remove-Item -LiteralPath $yesFile -Force -ErrorAction SilentlyContinue
-        }
-    }
+    $chkdsk = Join-Path ([Environment]::SystemDirectory) 'chkdsk.exe'
+    Write-RescueLog -Level 'INFO' -Message ("Running chkdsk {0}" -f ($Arguments -join ' '))
+    $process = Start-Process -FilePath $chkdsk -ArgumentList $Arguments -Wait -PassThru -NoNewWindow
+    return [int]$process.ExitCode
 }
 
 function Invoke-DriveRepair {
-    $dir = Join-Path $env:SystemRoot 'Logs\WindowsRescue'
+    param([ValidateSet('quick', 'mid', 'max')][string]$Level, [switch]$DryRun)
+    $drive = [IO.Path]::GetPathRoot([Environment]::SystemDirectory).TrimEnd('\')
+    if ($drive -notmatch '^[A-Za-z]:$' -or $drive -ne $env:SystemDrive) {
+        throw 'Cannot confirm the Windows system drive.'
+    }
+    if ($DryRun) {
+        Write-Host "Dry run: $Level disk check on $drive. No scan, repair, scheduling or restart."
+        return 0
+    }
+    $dir = Join-Path ([Environment]::GetFolderPath('Windows')) 'Logs\WindowsRescue'
     if (-not (Test-Path -LiteralPath $dir)) {
         New-Item -ItemType Directory -Path $dir -Force | Out-Null
     }
     $script:RescueLog = Join-Path $dir ('drive_{0}_{1}.log' -f $Level, (Get-Date -Format 'yyyyMMdd_HHmmss'))
-    $letter = $env:SystemDrive.TrimEnd(':')
-    if ($letter.Length -ne 1) {
-        Write-RescueLog -Level 'ERROR' -Message "System drive $($env:SystemDrive) is not a drive letter."
-        return 1
-    }
+    $letter = $drive.Substring(0, 1)
     $volume = Get-Volume -DriveLetter $letter -ErrorAction Stop
     $fileSystem = [string]$volume.FileSystem
+    if ($volume.DriveType -ne 'Fixed' -or [string]$volume.DriveLetter -ne $letter) {
+        throw 'Cannot confirm a fixed system volume.'
+    }
     Write-RescueLog -Level 'INFO' -Message "Level $Level on $($env:SystemDrive) file system $fileSystem."
     $badClusters = $false
     if ($Level -eq 'max' -and $fileSystem.ToUpperInvariant() -eq 'NTFS') {
@@ -182,38 +161,56 @@ function Invoke-DriveRepair {
         Write-RescueLog -Level 'ERROR' -Message $plan.Message
         return 1
     }
+    if ($Level -eq 'mid' -and $fileSystem -eq 'NTFS') {
+        # Unlike chkdsk.exe status 2/3, the Storage provider distinguishes
+        # confirmed spot-fix records from incomplete scans and full repairs.
+        $results = @(Repair-Volume -InputObject $volume -Scan -ErrorAction Stop)
+        if ($results.Count -ne 1) {
+            Write-RescueLog -Level 'WARN' -Message "Expected one Storage scan result; received $($results.Count). No repair requested."
+            return 1
+        }
+        $status = [string]$results[0]
+        Write-RescueLog -Level 'INFO' -Message "Volume scan returned '$status'."
+        if ($status -in 'NoErrorsFound', 'ScanNoErrorsFound', 'ErrorsFixed', 'ScanErrorsFoundAndFixedOnline') { return 0 }
+        if ($status -notin 'ScanErrorsFixedOnlineAlsoNeedSpotFix', 'ScanErrorsFoundNeedSpotFix') { return 1 }
+        $plan = [pscustomobject]@{ Arguments = @('/spotfix'); PromptReboot = $true }
+    }
     if (-not $plan.PromptReboot) {
-        $exitCode = Invoke-Chkdsk -Arguments (@($env:SystemDrive) + @($plan.Arguments))
+        $exitCode = Invoke-Chkdsk -Arguments (@($drive) + @($plan.Arguments))
         Write-RescueLog -Level 'INFO' -Message "chkdsk exit code $exitCode. $($plan.Message)"
         $follow = Get-DriveRepairPlan -FileSystem $fileSystem -Level $Level -ScanExit $exitCode
         Write-RescueLog -Level 'INFO' -Message $follow.Message
-        if ($follow.Action -ne 'chkdsk') {
-            if ($exitCode -eq 0 -or $exitCode -eq 1) { return 0 }
-            return $exitCode
-        }
-        $plan = $follow
+        if ($exitCode -eq 0 -or $exitCode -eq 1) { return 0 }
+        return $exitCode
     }
-    $agreed = Confirm-Repair 'Schedule this offline repair and restart in 60 seconds? shutdown /a cancels the restart'
+    $agreed = Confirm-Repair "Request chkdsk $($plan.Arguments -join ' ') on ${drive}? A locked volume may be scheduled for the next restart"
     if (-not $agreed) {
         Write-RescueLog -Level 'INFO' -Message 'Offline repair was not scheduled.'
-        try {
-            if ([Console]::IsInputRedirected) { return 2 }
-        }
-        catch {
-            return 2
-        }
-        return 0
+        return 2
     }
-    $offlineExit = Invoke-Chkdsk -Arguments (@($env:SystemDrive) + @($plan.Arguments)) -AnswerYes
-    Write-RescueLog -Level 'INFO' -Message "Offline chkdsk exit code $offlineExit."
-    if ($offlineExit -ne 0 -and $offlineExit -ne 1) {
-        Write-RescueLog -Level 'ERROR' -Message 'The offline repair was not scheduled. The PC will not restart.'
+    if ('/b' -in $plan.Arguments -or '/spotfix' -in $plan.Arguments) {
+        # These modes have no Win32_Volume.Chkdsk equivalent. Leave the native
+        # localized prompt visible; its exit code does not prove scheduling.
+        $offlineExit = Invoke-Chkdsk -Arguments (@($drive) + @($plan.Arguments))
+        Write-RescueLog -Level 'INFO' -Message "chkdsk returned $offlineExit. Verify scheduling with chkntfs $drive before restarting manually."
+        if ($offlineExit -eq 1) { return 0 }
         return $offlineExit
     }
-    Write-RescueLog -Level 'INFO' -Message 'Restarting in 60 seconds. Run shutdown /a to cancel.'
-    $shutdown = Join-Path $env:SystemRoot 'System32\shutdown.exe'
+    $target = @(Get-CimInstance -ClassName Win32_Volume -Filter "DriveLetter='$drive'" -ErrorAction Stop)
+    if ($target.Count -ne 1 -or -not $volume.Path -or $target[0].DeviceID -ne $volume.Path) { throw 'System volume identity changed.' }
+    $result = Invoke-CimMethod -InputObject $target[0] -MethodName Chkdsk -Arguments @{
+        FixErrors = $true; VigorousIndexCheck = $true; SkipFolderCycle = $false
+        ForceDismount = $false; RecoverBadSectors = '/r' -in $plan.Arguments; OkToRunAtBootUp = $true
+    } -ErrorAction Stop
+    Write-RescueLog -Level 'INFO' -Message "Win32_Volume.Chkdsk returned '$($result.ReturnValue)'."
+    if ($null -eq $result.ReturnValue) { return 1 }
+    if ($result.ReturnValue -eq 0) { return 0 }
+    if ($result.ReturnValue -ne 1) { return [int]$result.ReturnValue }
+    if (-not (Confirm-Repair 'Repair scheduled. Restart now without forcing apps closed? Choose N to restart later')) { return 0 }
+    Write-RescueLog -Level 'INFO' -Message 'Requesting immediate, non-forced restart.'
+    $shutdown = Join-Path ([Environment]::SystemDirectory) 'shutdown.exe'
     $reboot = Start-Process -FilePath $shutdown -ArgumentList @(
-        '/r', '/t', '60', '/c', 'WindowsRescue scheduled a disk repair. Run shutdown /a to cancel.'
+        '/r', '/t', '0', '/c', '"WindowsRescue scheduled a disk repair."'
     ) -Wait -PassThru -NoNewWindow
     if ($reboot.ExitCode -ne 0) {
         Write-RescueLog -Level 'ERROR' -Message ("shutdown failed with exit code {0}." -f $reboot.ExitCode)
@@ -224,7 +221,7 @@ function Invoke-DriveRepair {
 
 if ($MyInvocation.InvocationName -ne '.') {
     try {
-        $code = Invoke-DriveRepair
+        $code = Invoke-DriveRepair -Level $Level -DryRun:$DryRun
     }
     catch {
         Write-Host ("ERROR: {0}" -f $_.Exception.Message)

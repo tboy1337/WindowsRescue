@@ -1,26 +1,11 @@
 # Update Microsoft Store apps. WinRT is tried first. WinGet is a fallback
-# and does not repair the package manager. PSGallery is trusted only while
-# Microsoft.WinGet.Client is installed, then set back to Untrusted.
+# and does not repair the package manager or change repository trust.
 <#
 .SYNOPSIS
     Windows Store Apps Update Script with Modern Methods
 .DESCRIPTION
-    Updates Windows Store apps using multiple modern approaches with automatic fallbacks.
-    Uses the latest WinGet methods, WinRT APIs, and legacy approaches as needed.
-    Provides detailed feedback on update process and handles errors gracefully.
-.FEATURES
-    - Fallback Method: Microsoft.WinGet.Client, without repairing the package manager
-    - Primary Method: Direct WinRT AppInstallManager with progress monitoring (PowerShell 5.1 only)
-    - Legacy Method: Windows Update COM objects and scheduled tasks
-    - Real-time progress monitoring with percentage completion
-    - Dynamic discovery and updating of all installed Windows Store apps
-    - Priority processing (critical apps like DesktopAppInstaller/WinGet updated first)
-    - Comprehensive diagnostics and repair capabilities
-    - Automatic elevation and execution policy handling
-    - Advanced async operation handling for WinRT APIs
-.NOTES
-    Automatically handles elevation and execution policy
-    Script works with both PowerShell 5.1 and PowerShell 7+
+    Updates packages for the current user, using WinRT or Microsoft.WinGet.Client.
+    Scheduling a background task is not evidence that the packages were updated.
 #>
 
 # Function to update Windows Store apps using modern methods
@@ -70,7 +55,7 @@ function Update-StoreApp {
         # Method 3: Legacy scheduled tasks.
         if (-not $UpdateSuccess) {
             Write-Host "`nAttempting Method 3: Legacy approaches..." -ForegroundColor Cyan
-            $UpdateSuccess = Update-StoreAppLegacy
+            [void](Update-StoreAppLegacy)
         }
 
         if ($UpdateSuccess) {
@@ -83,7 +68,7 @@ function Update-StoreApp {
         return $UpdateSuccess
     }
     catch {
-        Write-Error "Failed to update Store apps: $_"
+        Write-Warning "Failed to update Store apps: $_"
         return $false
     }
 }
@@ -105,21 +90,8 @@ function Update-StoreAppViaWinGet {
 
         if (-not $WinGetModule) {
             Write-Host "Installing Microsoft.WinGet.Client module..." -ForegroundColor Gray
-            $galleryChanged = $false
-            try {
-                $repository = Get-PSRepository -Name PSGallery
-                if ($repository.InstallationPolicy -ne 'Trusted') {
-                    Set-PSRepository -Name PSGallery -InstallationPolicy Trusted
-                    $galleryChanged = $true
-                }
-                Install-Module -Name Microsoft.WinGet.Client -Force -AllowClobber -Scope CurrentUser -ErrorAction Stop -SkipPublisherCheck
-                Import-Module -Name Microsoft.WinGet.Client -ErrorAction Stop
-            }
-            finally {
-                if ($galleryChanged) {
-                    Set-PSRepository -Name PSGallery -InstallationPolicy Untrusted
-                }
-            }
+            Install-Module -Name Microsoft.WinGet.Client -Repository PSGallery -Force -AllowClobber -Scope CurrentUser -ErrorAction Stop
+            Import-Module -Name Microsoft.WinGet.Client -ErrorAction Stop
         } else {
             Write-Host "Microsoft.WinGet.Client module found, importing..." -ForegroundColor Gray
             Import-Module -Name Microsoft.WinGet.Client -ErrorAction Stop
@@ -129,7 +101,7 @@ function Update-StoreAppViaWinGet {
         Write-Host "Updating Microsoft Store apps via WinGet..." -ForegroundColor Gray
 
         # Get list of Store apps that can be updated
-        $AvailableUpdates = @(Get-WinGetPackage -Source msstore | Where-Object { $_.AvailableVersions.Count -gt 0 })
+        $AvailableUpdates = @(Get-WinGetPackage -Source msstore -ErrorAction Stop | Where-Object IsUpdateAvailable)
 
         $UpdatedCount = 0
         $ErrorCount = 0
@@ -140,27 +112,48 @@ function Update-StoreAppViaWinGet {
             foreach ($Package in $AvailableUpdates) {
                 try {
                     Write-Host "Updating: $($Package.Name)" -ForegroundColor Gray
-                    Update-WinGetPackage -Id $Package.Id -Source msstore -ErrorAction Stop
+                    $result = Update-WinGetPackage -PSCatalogPackage $Package -ErrorAction Stop
+                    if ($result.Status -match 'Cancel') { throw [OperationCanceledException]::new("Canceled: $($Package.Name)") }
+                    if ($result.Status -ne 'Ok') { throw "Install status: $($result.Status); installer code: $($result.InstallerErrorCode)" }
                     Write-Host "Updated: $($Package.Name)" -ForegroundColor Green
                     $UpdatedCount++
                 }
+                catch [OperationCanceledException] { throw }
                 catch {
                     Write-Host "Failed to update $($Package.Name): $($_.Exception.Message)" -ForegroundColor Yellow
                     $ErrorCount++
                 }
             }
-            Write-Host "WinGet Store app updates completed" -ForegroundColor Green
+            Write-Host "WinGet packages updated: $UpdatedCount; failed: $ErrorCount."
         } else {
             Write-Host "No Store app updates available via WinGet" -ForegroundColor Green
             return $true
         }
 
-        return ($ErrorCount -eq 0)
+        if ($ErrorCount) { throw "WinGet failed for $ErrorCount package(s)." }
+        return $true
     }
     catch {
+        if ($AvailableUpdates.Count -gt 0) { throw }
         Write-Host "WinGet method failed: $($_.Exception.Message)" -ForegroundColor Yellow
         return $false
     }
+}
+
+function Wait-StoreInstall {
+    param([Parameter(Mandatory)]$Item, [int]$MaxChecks = 101)
+    for ($i = 0; $i -lt $MaxChecks; $i++) {
+        $status = $Item.GetCurrentStatus()
+        if ($null -eq $status) { throw 'Store update status unavailable.' }
+        switch ([string]$status.InstallState) {
+            'Completed' { return }
+            'Canceled' { throw [OperationCanceledException]::new('Store update canceled.') }
+            'Error' { throw "Store install error: $($status.ErrorCode)" }
+        }
+        if ($i % 10 -eq 0) { Write-Host "  $($status.InstallState): $($status.PercentComplete)%" }
+        if ($i + 1 -lt $MaxChecks) { Start-Sleep -Seconds 3 }
+    }
+    throw 'Store update timed out; it may continue in the background.'
 }
 
 # Function to update Store apps using WinRT API approach (improved direct method)
@@ -194,7 +187,7 @@ function Update-StoreAppViaWinRT {
         function Await($WinRtTask, $ResultType) {
             $asTask = $asTaskGeneric.MakeGenericMethod($ResultType)
             $netTask = $asTask.Invoke($null, @($WinRtTask))
-            $netTask.Wait(-1) | Out-Null
+            if (-not $netTask.Wait(300000)) { throw 'Timed out awaiting Store request; it may still be running.' }
             $netTask.Result
         }
 
@@ -205,7 +198,7 @@ function Update-StoreAppViaWinRT {
 
         # Discover all installed Store apps dynamically
         Write-Host "Discovering installed Windows Store apps..." -ForegroundColor Gray
-        $StoreApps = @(Get-AppxPackage | Where-Object {
+        $StoreApps = @(Get-AppxPackage -ErrorAction Stop | Where-Object {
             $_.SignatureKind -eq "Store" -and
             $null -ne $_.PackageFamilyName -and
             $_.InstallLocation -like "*WindowsApps*"
@@ -240,76 +233,40 @@ function Update-StoreAppViaWinRT {
         }
 
         $UpdatedCount = 0
-        $SkippedCount = 0
         $ErrorCount = 0
 
         Write-Host "Found $($StoreApps.Count) Windows Store apps to check for updates" -ForegroundColor White
         Write-Host "Attempting to update all discovered Store apps..." -ForegroundColor White
 
+        $requestAttempt = 0
         foreach ($app in $appsToUpdate) {
+            $requestAttempt++
+            $updateResult = $null
             try {
                 Write-Host "`nRequesting update for: $app" -ForegroundColor Gray
                 $updateOp = $appManager.UpdateAppByPackageFamilyNameAsync($app)
                 $updateResult = Await $updateOp ([Windows.ApplicationModel.Store.Preview.InstallControl.AppInstallItem])
 
                 if ($null -eq $updateResult) {
+                    # Already-current apps return no install item; that is not a failure.
                     Write-Host "  No update needed or already up-to-date" -ForegroundColor Green
-                    $SkippedCount++
                     continue
                 }
 
-                # Monitor update progress
-                $LastProgress = -1
-                $ElapsedTicks = 0
-                $DisplayTicks = 0
-                while ($true) {
-                    $CurrentStatus = $updateResult.GetCurrentStatus()
-
-                    if ($null -eq $CurrentStatus) {
-                        Write-Host "  Update status unavailable - assuming completed" -ForegroundColor Yellow
-                        break
-                    }
-
-                    $Progress = $CurrentStatus.PercentComplete
-
-                    # Show progress when it changes, and at most every 30 seconds.
-                    # ElapsedTicks is never reset, so the five-minute cap still fires.
-                    if ($Progress -ne $LastProgress -or $DisplayTicks -ge 10) {
-                        Write-Host "  Progress: $Progress%" -ForegroundColor Cyan
-                        $LastProgress = $Progress
-                        $DisplayTicks = 0
-                    }
-
-                    if ($Progress -eq 100) {
-                        Write-Host "  Update completed successfully" -ForegroundColor Green
-                        $UpdatedCount++
-                        break
-                    }
-
-                    Start-Sleep -Seconds 3
-                    $ElapsedTicks++
-                    $DisplayTicks++
-
-                    # Timeout after 5 minutes per app (100 waits of 3 seconds).
-                    if ($ElapsedTicks -gt 100) {
-                        Write-Host "  Update timeout - may continue in background" -ForegroundColor Yellow
-                        break
-                    }
-                }
+                Wait-StoreInstall -Item $updateResult
+                $UpdatedCount++
             }
-            catch [System.AggregateException] {
-                # Handle common case where app is not installed or other aggregate exceptions
-                $problem = $_.Exception.InnerException
-                if ($problem.Message -like "*Value does not fall within the expected range*") {
-                    Write-Host "  App may not be installed or accessible - skipping" -ForegroundColor Gray
-                    $SkippedCount++
-                } else {
-                    Write-Host "  Update error: $problem" -ForegroundColor Yellow
-                    $ErrorCount++
-                }
-            }
+            catch [OperationCanceledException] { throw }
             catch {
-                Write-Host "  Unexpected error: $($_.Exception.Message)" -ForegroundColor Yellow
+                $cause = $_.Exception.GetBaseException()
+                if ($cause -is [OperationCanceledException] -or $cause.HResult -eq -2147023673) { throw }
+                # Access denied or not implemented on the very first request:
+                # no install item was queued, so the fallback can run safely.
+                if ($requestAttempt -eq 1 -and $null -eq $updateResult -and $cause.HResult -in @(-2147024891, -2147467263)) {
+                    Write-Warning "WinRT update API unavailable: $($cause.Message)"
+                    return $false
+                }
+                Write-Host "  Unexpected error: $($cause.Message)" -ForegroundColor Yellow
                 $ErrorCount++
             }
         }
@@ -317,15 +274,14 @@ function Update-StoreAppViaWinRT {
         Write-Host "`nWinRT API update summary:" -ForegroundColor White
         Write-Host "  Total apps checked: $($appsToUpdate.Count)" -ForegroundColor White
         Write-Host "  Apps updated: $UpdatedCount" -ForegroundColor Green
-        Write-Host "  Apps skipped: $SkippedCount" -ForegroundColor Gray
         if ($ErrorCount -gt 0) {
             Write-Host "  Apps with errors: $ErrorCount" -ForegroundColor Yellow
         }
-        Write-Host "WinRT Store app updates completed" -ForegroundColor Green
-
-        return ($ErrorCount -eq 0)
+        if ($ErrorCount) { throw "WinRT failed for $ErrorCount package(s)." }
+        return $true
     }
     catch {
+        if ($appsToUpdate.Count -gt 0) { throw }
         Write-Host "WinRT API method failed: $($_.Exception.Message)" -ForegroundColor Yellow
         return $false
     }
@@ -353,11 +309,14 @@ function Update-StoreAppLegacy {
                 "Microsoft\Windows\Store\StoreMaintenance"
             )
             foreach ($TaskPath in $KnownStoreTasks) {
-                $Task = Get-ScheduledTask -TaskPath (Split-Path $TaskPath -Parent) -TaskName (Split-Path $TaskPath -Leaf) -ErrorAction SilentlyContinue
+                $Task = Get-ScheduledTask -TaskPath ('\' + (Split-Path $TaskPath -Parent) + '\') -TaskName (Split-Path $TaskPath -Leaf) -ErrorAction SilentlyContinue
                 if ($Task -and $Task.State -eq "Ready") {
-                    Start-ScheduledTask -InputObject $Task -ErrorAction SilentlyContinue
-                    Write-Host "Started task: $TaskPath" -ForegroundColor Gray
-                    $TasksStarted++
+                    try {
+                        Start-ScheduledTask -InputObject $Task -ErrorAction Stop
+                        Write-Host "Started task: $TaskPath" -ForegroundColor Gray
+                        $TasksStarted++
+                    }
+                    catch { Write-Warning "Could not start ${TaskPath}: $_" }
                 }
             }
             if ($TasksStarted -gt 0) {
@@ -467,8 +426,7 @@ function Test-WindowsStoreHealth {
     }
     catch {
         Write-Host "Error during Store health check: $_" -ForegroundColor Yellow
-        Write-Host "Unable to complete health check - assuming Store is healthy" -ForegroundColor Gray
-        return $false  # Changed: Don't assume issues if we can't diagnose properly
+        throw
     }
 }
 
@@ -486,19 +444,29 @@ function Repair-WindowsStore {
     try {
         # Re-register Windows Store
         Write-Host "Re-registering Windows Store..." -ForegroundColor Gray
-        $StoreAppxPath = "${env:ProgramFiles}\WindowsApps\Microsoft.WindowsStore*\AppxManifest.xml"
-        $StoreManifests = Get-ChildItem -Path $StoreAppxPath -ErrorAction SilentlyContinue
-
-        if ($StoreManifests) {
-            foreach ($Manifest in $StoreManifests) {
-                Add-AppxPackage -Register $Manifest.FullName -DisableDevelopmentMode -ErrorAction SilentlyContinue
-            }
-            Write-Host "Windows Store re-registration completed." -ForegroundColor Green
+        $store = Get-AppxPackage -Name Microsoft.WindowsStore -ErrorAction Stop
+        $manifest = $null
+        if ($store.InstallLocation) {
+            $candidate = Join-Path $store.InstallLocation 'AppxManifest.xml'
+            if (Test-Path -LiteralPath $candidate -PathType Leaf) { $manifest = $candidate }
         }
+        if (-not $manifest) {
+            # Locate an installed payload, but register it only for the invoking user.
+            try { $candidates = Get-AppxPackage -AllUsers -Name Microsoft.WindowsStore -PackageTypeFilter Main -ErrorAction Stop }
+            catch { throw "Cannot inspect staged Store packages: $_. Have an administrator verify or provision the Store package for this device, then rerun as the affected user." }
+            foreach ($package in ($candidates | Where-Object { $_.InstallLocation -and $_.PackageFamilyName -eq 'Microsoft.WindowsStore_8wekyb3d8bbwe' } | Sort-Object { [version]$_.Version } -Descending)) {
+                $candidate = Join-Path $package.InstallLocation 'AppxManifest.xml'
+                if (Test-Path -LiteralPath $candidate -PathType Leaf) { $manifest = $candidate; break }
+            }
+        }
+        if (-not $manifest) { throw 'No usable Store manifest. Have an administrator provision the Store package on this device, then rerun as the affected user.' }
+        Add-AppxPackage -Register $manifest -DisableDevelopmentMode -ErrorAction Stop
+        Write-Host "Windows Store re-registration completed." -ForegroundColor Green
 
         # Reset Windows Store data
         Write-Host "Resetting Windows Store data..." -ForegroundColor Gray
-        Start-Process "wsreset.exe" -NoNewWindow -Wait
+        $reset = Start-Process (Join-Path ([Environment]::SystemDirectory) 'wsreset.exe') -NoNewWindow -Wait -PassThru -ErrorAction Stop
+        if ($reset.ExitCode -ne 0) { throw "wsreset exit code: $($reset.ExitCode)" }
 
         return $true
     }
@@ -511,8 +479,6 @@ function Repair-WindowsStore {
 # Main script execution
 Write-Host "Windows Store Apps Update Script Starting..." -ForegroundColor Green
 Write-Host "Time: $(Get-Date)" -ForegroundColor Gray
-
-# At this point, we're running as administrator with bypass execution policy
 
 try {
     $UpdateSuccess = $true
@@ -548,7 +514,7 @@ try {
     Write-Host "Available update methods:" -ForegroundColor White
     Write-Host "  1. Direct WinRT APIs (AppInstallManager) - Primary method" -ForegroundColor White
     Write-Host "  2. WinGet (Microsoft.WinGet.Client) - Fallback, without repairing WinGet" -ForegroundColor White
-    Write-Host "  3. Legacy methods (Windows Update COM + Tasks) - Final fallback" -ForegroundColor White
+    Write-Host "  3. Store background tasks - completion must be verified manually" -ForegroundColor White
 
     if (-not (Update-StoreApp)) {
         $UpdateSuccess = $false
@@ -566,13 +532,15 @@ try {
     Write-Host "`nUpdate Summary:" -ForegroundColor White
     if ($RepairPerformed) {
         Write-Host "- Windows Store: Issues detected and repaired" -ForegroundColor White
-    } else {
+    } elseif (-not $StoreIssuesFound) {
         Write-Host "- Windows Store: Health check passed, no repair needed" -ForegroundColor White
+    } else {
+        Write-Host "- Windows Store: Repair failed" -ForegroundColor Yellow
     }
     Write-Host "- Store Apps: Modern update methods attempted with fallbacks" -ForegroundColor White
     Write-Host "  * Direct WinRT API method (AppInstallManager)" -ForegroundColor Gray
     Write-Host "  * WinGet method, without repairing the package manager" -ForegroundColor Gray
-    Write-Host "  * Legacy methods (Windows Update COM + Scheduled Tasks)" -ForegroundColor Gray
+    Write-Host "  * Store scheduled tasks" -ForegroundColor Gray
 
     Write-Host "`nNote: Some Store app updates may continue in the background." -ForegroundColor Cyan
     Write-Host "You can check the Microsoft Store 'Downloads and updates' page for progress." -ForegroundColor Cyan
@@ -591,4 +559,5 @@ try {
     exit 1
 }
 
-Write-Host "`nScript completed successfully!" -ForegroundColor Green
+if (-not $UpdateSuccess) { exit 1 }
+exit 0

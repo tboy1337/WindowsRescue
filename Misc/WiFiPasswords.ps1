@@ -5,10 +5,16 @@ function Get-WifiKeyFromProfileXml {
     param([AllowNull()][AllowEmptyString()][string]$Xml)
     if ([string]::IsNullOrWhiteSpace($Xml)) { return $null }
     $document = New-Object System.Xml.XmlDocument
-    $document.LoadXml($Xml)
-    $nodes = $document.GetElementsByTagName('keyMaterial')
-    if ($nodes.Count -eq 0) { return $null }
-    $value = [string]$nodes[0].InnerText
+    $document.XmlResolver = $null
+    if ($Xml -match '<!DOCTYPE') { throw 'Unexpected profile document type.' }
+    try { $document.LoadXml($Xml) } catch { throw 'Invalid profile XML.' }
+    $sharedKey = $document.SelectSingleNode("/*[local-name()='WLANProfile']/*[local-name()='MSM']/*[local-name()='security']/*[local-name()='sharedKey']")
+    if (-not $sharedKey) { return $null }
+    $protected = $sharedKey.SelectSingleNode("*[local-name()='protected']")
+    if ($protected -and $protected.InnerText -notin @('false', '0')) { throw 'Protected key is unavailable.' }
+    $node = $sharedKey.SelectSingleNode("*[local-name()='keyMaterial']")
+    if (-not $node) { return $null }
+    $value = [string]$node.InnerText
     if ([string]::IsNullOrEmpty($value)) { return $null }
     return $value
 }
@@ -57,7 +63,9 @@ namespace WindowsRescue.Wlan {
     }
 }
 '@
-    Add-Type -TypeDefinition $definition -ErrorAction Stop
+    if (-not ('WindowsRescue.Wlan.Native' -as [type])) {
+        Add-Type -TypeDefinition $definition -ErrorAction Stop
+    }
     $client = [IntPtr]::Zero
     $version = 0
     $open = [WindowsRescue.Wlan.Native]::WlanOpenHandle(2, [IntPtr]::Zero, [ref]$version, [ref]$client)
@@ -77,7 +85,7 @@ namespace WindowsRescue.Wlan {
                 $guid = $info.InterfaceGuid
                 $profileList = [IntPtr]::Zero
                 $listCode = [WindowsRescue.Wlan.Native]::WlanGetProfileList($client, [ref]$guid, [IntPtr]::Zero, [ref]$profileList)
-                if ($listCode -ne 0) { continue }
+                if ($listCode -ne 0) { throw "Wi-Fi profile listing failed with code $listCode." }
                 try {
                     $profileCount = [Runtime.InteropServices.Marshal]::ReadInt32($profileList)
                     $profileSize = [Runtime.InteropServices.Marshal]::SizeOf([type][WindowsRescue.Wlan.ProfileInfo])
@@ -110,35 +118,66 @@ namespace WindowsRescue.Wlan {
     finally {
         if ($client -ne [IntPtr]::Zero) { [void][WindowsRescue.Wlan.Native]::WlanCloseHandle($client, [IntPtr]::Zero) }
     }
-    return @($profiles)
+    return $profiles.ToArray()
 }
 
-if ($MyInvocation.InvocationName -ne '.') {
+function Test-WifiDisplayConsent {
+    if ([Console]::IsOutputRedirected -or [Console]::IsInputRedirected -or $Host.Name -ne 'ConsoleHost') {
+        return $false
+    }
+    [Console]::Write('Display saved Wi-Fi keys on this console? [y/N] ')
+    return ([Console]::ReadLine() -eq 'y')
+}
+
+function Wait-WifiDisplayAcknowledgement {
+    [Console]::Write('Press Enter to close the display.')
+    [void][Console]::ReadLine()
+}
+
+function Show-WifiProfile {
+    if (-not (Test-WifiDisplayConsent)) {
+        Write-Host 'No keys requested. An interactive console and explicit confirmation are required.'
+        return 1
+    }
     try {
         $profiles = @(Get-WifiProfile)
     }
     catch {
         Write-Host ("Could not read Wi-Fi profiles: {0}" -f $_.Exception.Message)
-        exit 1
+        return 1
     }
     if ($profiles.Count -eq 0) {
         Write-Host 'No saved Wi-Fi profiles were found.'
-        exit 0
+        return 0
     }
+    $status = 0
+    $displayedKey = $false
     foreach ($savedProfile in $profiles) {
         Write-Host '----------------------------------------'
-        Write-Host ("Network: {0}" -f $savedProfile.Name)
+        [Console]::WriteLine(('Network: {0}' -f ($savedProfile.Name -replace '[\p{Cc}]', '?')))
         if ($savedProfile.ReadFailed -or [string]::IsNullOrEmpty($savedProfile.Xml)) {
             Write-Host 'Password: (could not read this profile)'
+            $status = 1
             continue
         }
-        $key = Get-WifiKeyFromProfileXml -Xml $savedProfile.Xml
+        try { $key = Get-WifiKeyFromProfileXml -Xml $savedProfile.Xml }
+        catch {
+            Write-Host 'Password: (unavailable)'
+            $status = 1
+            continue
+        }
         if ($null -eq $key) {
-            Write-Host 'Password: (open network, no key)'
+            Write-Host 'Password: (no shared key in this profile)'
         }
         else {
-            Write-Host ("Password: {0}" -f $key)
+            [Console]::WriteLine(('Password: {0}' -f ($key -replace '[\p{Cc}]', '?')))
+            $displayedKey = $true
         }
     }
-    exit 0
+    if ($displayedKey) { Wait-WifiDisplayAcknowledgement }
+    return $status
+}
+
+if ($MyInvocation.InvocationName -ne '.') {
+    exit (Show-WifiProfile)
 }

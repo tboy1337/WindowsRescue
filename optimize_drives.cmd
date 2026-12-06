@@ -1,126 +1,186 @@
 @echo off
-rem Purpose: optimize fixed drives.
-
+rem Purpose: optimize lettered fixed volumes and confirmed system HDD boot files.
 setlocal EnableExtensions DisableDelayedExpansion
+set "ERRORLEVEL="
 set "NODEFAULTCURRENTDIRECTORYINEXEPATH=1"
-cd /d "%SystemRoot%\System32" >nul 2>&1
-if errorlevel 1 (
-    echo ERROR: Could not change to %SystemRoot%\System32.
-    exit /b 1
-)
+cd /d "%SystemRoot%\System32" || exit /b 1
+set "WR_LEVEL="
 
-if defined WINDOWSRESCUE_EXTRACT goto :admin_ok
-fltmc >nul 2>&1
+:options
+if not "%~2"=="" exit /b 2
+rem Bracket form rejects a quoted-empty argument that the tilde modifier strips.
+rem LINT:IGNORE SEC014
+if not [%2]==[] exit /b 2
+if /i "%~1"=="/dryrun" goto :preview
+if /i "%~1"=="-DryRun" goto :preview
+if /i "%~1"=="-WhatIf" goto :preview
+if not "%~1"=="" exit /b 2
+rem Bracket form rejects a quoted-empty argument that the tilde modifier strips.
+rem LINT:IGNORE SEC014
+if not [%1]==[] exit /b 2
+if defined WINDOWSRESCUE_EXTRACT goto :extract
+"%SystemRoot%\System32\fltmc.exe" >nul 2>&1
 if not errorlevel 1 goto :admin_ok
-net session >nul 2>&1
+"%SystemRoot%\System32\net.exe" session >nul 2>&1
 if not errorlevel 1 goto :admin_ok
-echo This script requires administrator privileges.
-echo Right-click it and select "Run as administrator".
-call :pause_end
+echo ERROR: Right-click this script and choose "Run as administrator".
+rem Explorer creates a temporary cmd /c console. Other callers return directly.
+set "WR_ENTRY=%~f0"
+rem Delayed expansion is needed only for comparing literal command-line text.
+rem LINT:IGNORE P024
+setlocal EnableDelayedExpansion
+if /i "!cmdcmdline!"=="!ComSpec! /c ""!WR_ENTRY!" "" "%SystemRoot%\System32\timeout.exe" /t 8 >nul 2>&1
 exit /b 1
 
 :admin_ok
-
-
-if not defined WINDOWSRESCUE_EXTRACT set "WINDOWSRESCUE_EXTRACT="
-    set "WR_RAND=%RANDOM%"
-    set "WR_PS1=%TEMP%\windowsrescue_drives_%WR_RAND%_%RANDOM%.ps1"
-    if defined WINDOWSRESCUE_EXTRACT set "WR_PS1=%WINDOWSRESCUE_EXTRACT%"
+rem Do not execute elevated helpers from user-writable %TEMP%.
+set "WR_DIR=%SystemRoot%\Logs\WindowsRescue_stage_%RANDOM%_%RANDOM%"
+md "%WR_DIR%" || exit /b 1
+set "WR_PS1=%WR_DIR%\run.ps1"
 call :write_ps1
-if errorlevel 1 exit /b 1
-if defined WINDOWSRESCUE_EXTRACT exit /b 0
-
-"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File "%WR_PS1%"
+if errorlevel 1 goto :failed_write
+"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -ExecutionPolicy RemoteSigned -File "%WR_PS1%" %WR_LEVEL%
 set "RC=%ERRORLEVEL%"
-del /f /q "%WR_PS1%" >nul 2>&1
-if errorlevel 1 echo Warning: the previous command failed.
-call :pause_end
+goto :cleanup
+
+:failed_write
+set "RC=1"
+
+:cleanup
+if exist "%WR_PS1%" del /f /q "%WR_PS1%"
+rd "%WR_DIR%" || exit /b 1
 exit /b %RC%
 
-rem Subroutine :write_ps1.
+:preview
+echo Dry run: optimize lettered fixed volumes and confirmed system HDD boot files. No changes or restart requested.
+exit /b 0
+
+:extract
+rem The extraction gate requires this caller-supplied path.
+rem LINT:IGNORE E006
+set "WR_PS1=%WINDOWSRESCUE_EXTRACT%"
+goto :write_ps1
+
+rem Write the embedded PowerShell script to WR_PS1 and return its write status.
 :write_ps1
 (
-echo(# Optimize every drive the way Windows Optimize Drives does. Boot optimization&rem a >
-echo(# runs only when the system disk is a hard disk.&rem b >
-echo($ErrorActionPreference = 'Stop'&rem c >
-echo(&rem d >
-echo(function Write-RescueLog {&rem e >
-echo(    param^([string]$Level, [string]$Message^)&rem f >
-echo(    $line = '{0} [{1}] {2}' -f ^(Get-Date -Format 'yyyy-MM-dd HH:mm:ss'^), $Level, $Message&rem g >
-echo(    Write-Host $line&rem h >
-echo(    if ^($script:RescueLog^) {&rem i >
-echo(        Add-Content -LiteralPath $script:RescueLog -Value $line -Encoding UTF8&rem j >
-echo(    }&rem k >
-echo(}&rem l >
-echo(&rem m >
-echo(function Get-SystemMediaType {&rem n >
-echo(    $letter = $env:SystemDrive.TrimEnd^(':'^)&rem o >
-echo(    $physical = @^(Get-Partition -DriveLetter $letter -ErrorAction Stop ^| Get-Disk -ErrorAction Stop ^| Get-PhysicalDisk -ErrorAction Stop^)&rem p >
-echo(    if ^($physical.Count -eq 0^) {&rem q >
-echo(        return 'Unknown'&rem r >
-echo(    }&rem s >
-echo(    return [string]$physical[0].MediaType&rem t >
-echo(}&rem u >
-echo(&rem v >
-echo(function Invoke-Defrag {&rem w >
-echo(    param^([Parameter^(Mandatory^)][string[]]$Arguments^)&rem x >
-echo(    $defrag = Join-Path $env:SystemRoot 'System32\defrag.exe'&rem y >
-echo(    Write-RescueLog -Level 'INFO' -Message ^(^"defrag {0}^" -f ^($Arguments -join ' '^)^)&rem z >
-echo(    $process = Start-Process -FilePath $defrag -ArgumentList $Arguments -Wait -PassThru -NoNewWindow&rem aa >
-echo(    return [int]$process.ExitCode&rem ab >
-echo(}&rem ac >
-echo(&rem ad >
-echo($dir = Join-Path $env:SystemRoot 'Logs\WindowsRescue'&rem ae >
-echo(if ^(-not ^(Test-Path -LiteralPath $dir^)^) {&rem af >
-echo(    New-Item -ItemType Directory -Path $dir -Force ^| Out-Null&rem ag >
-echo(}&rem ah >
-echo($script:RescueLog = Join-Path $dir ^('optimize_drives_{0}.log' -f ^(Get-Date -Format 'yyyyMMdd_HHmmss'^)^)&rem ai >
-echo($failed = $false&rem aj >
-echo(try {&rem ak >
-echo(    $media = Get-SystemMediaType&rem al >
-echo(}&rem am >
-echo(catch {&rem an >
-echo(    $media = 'Unknown'&rem ao >
-echo(    Write-RescueLog -Level 'WARN' -Message ^(^"Could not read the system disk media type: {0}^" -f $_.Exception.Message^)&rem ap >
-echo(}&rem aq >
-echo(Write-RescueLog -Level 'INFO' -Message ^"System drive media type: $media^"&rem ar >
-echo(&rem as >
-echo($optimize = Invoke-Defrag -Arguments @^('/C', '/O', '/H'^)&rem at >
-echo(if ^($optimize -eq 0^) {&rem au >
-echo(    Write-RescueLog -Level 'OK' -Message 'Drive optimization finished.'&rem av >
-echo(}&rem aw >
-echo(else {&rem ax >
-echo(    $failed = $true&rem ay >
-echo(    Write-RescueLog -Level 'ERROR' -Message ^"defrag /C /O failed with exit code $optimize.^"&rem az >
-echo(}&rem ba >
-echo(&rem bb >
-echo(if ^($media -eq 'HDD'^) {&rem bc >
-echo(    $boot = Invoke-Defrag -Arguments @^($env:SystemDrive, '/B', '/H'^)&rem bd >
-echo(    if ^($boot -eq 0^) {&rem be >
-echo(        Write-RescueLog -Level 'OK' -Message 'Boot optimization finished.'&rem bf >
-echo(    }&rem bg >
-echo(    else {&rem bh >
-echo(        $failed = $true&rem bi >
-echo(        Write-RescueLog -Level 'ERROR' -Message ^"Boot optimization failed with exit code $boot.^"&rem bj >
-echo(    }&rem bk >
-echo(}&rem bl >
-echo(else {&rem bm >
-echo(    Write-RescueLog -Level 'INFO' -Message 'Boot optimization was skipped because the system disk is not a confirmed hard disk.'&rem bn >
-echo(}&rem bo >
-echo(&rem bp >
-echo(Write-RescueLog -Level 'INFO' -Message ^(^"Log: {0}^" -f $script:RescueLog^)&rem bq >
-echo(if ^($failed^) { exit 1 }&rem br >
-echo(exit 0&rem bs >
+echo(# Optimize lettered fixed drives using Windows' media-specific defaults. Boot optimization
+echo(# runs only when the system disk is a hard disk.
+echo(param^([Alias^('WhatIf'^)][switch]$DryRun^)
+echo($ErrorActionPreference = 'Stop'
+echo(
+echo(function Write-RescueLog {
+echo(    param^([string]$Level, [string]$Message^)
+echo(    $line = '{0} [{1}] {2}' -f ^(Get-Date -Format 'yyyy-MM-dd HH:mm:ss'^), $Level, $Message
+echo(    Write-Host $line
+echo(    if ^($script:RescueLog^) {
+echo(        Add-Content -LiteralPath $script:RescueLog -Value $line -Encoding UTF8
+echo(    }
+echo(}
+echo(
+echo(function Get-SystemMediaType {
+echo(    $letter = [IO.Path]::GetPathRoot^([Environment]::SystemDirectory^).Substring^(0, 1^)
+echo(    $partitions = @^(Get-Partition -DriveLetter $letter -ErrorAction Stop^)
+echo(    if ^($partitions.Count -ne 1^) { return 'Unknown' }
+echo(    $disks = @^($partitions[0] ^| Get-Disk -ErrorAction Stop^)
+echo(    if ^($disks.Count -ne 1 -or [string]::IsNullOrWhiteSpace^($disks[0].UniqueId^)^) { return 'Unknown' }
+echo(    $physical = @^(Get-PhysicalDisk -UniqueId $disks[0].UniqueId -ErrorAction Stop ^| Where-Object { $_.UniqueId -eq $disks[0].UniqueId }^)
+echo(    if ^($physical.Count -ne 1^) {
+echo(        return 'Unknown'
+echo(    }
+echo(    return [string]$physical[0].MediaType
+echo(}
+echo(
+echo(function Invoke-Defrag {
+echo(    param^([Parameter^(Mandatory^)][string[]]$Arguments^)
+echo(    $defrag = Join-Path ^([Environment]::SystemDirectory^) 'defrag.exe'
+echo(    Write-RescueLog -Level 'INFO' -Message ^(^"defrag {0}^" -f ^($Arguments -join ' '^)^)
+echo(    $process = Start-Process -FilePath $defrag -ArgumentList $Arguments -Wait -PassThru -NoNewWindow
+echo(    return [int]$process.ExitCode
+echo(}
+echo(
+echo(function Get-DriveOptimizationTarget {
+echo(    Get-Volume -ErrorAction Stop ^| Where-Object {
+echo(        $_.DriveType -eq 'Fixed' -and [string]$_.DriveLetter -match '^^[a-z]$' -and
+echo(        -not [string]::IsNullOrWhiteSpace^($_.UniqueId^) -and
+echo(        $_.FileSystem -in 'NTFS', 'ReFS', 'FAT', 'FAT32'
+echo(    } ^| Select-Object DriveLetter, UniqueId, FileSystem ^| Sort-Object DriveLetter -Unique
+echo(}
+echo(
+echo(function Test-OptimizationTarget {
+echo(    param^([Parameter^(Mandatory^)]$Expected^)
+echo(    try {
+echo(        $now = @^(Get-Volume -DriveLetter $Expected.DriveLetter -ErrorAction Stop^)
+echo(        return ^($now.Count -eq 1 -and $now[0].UniqueId -ceq $Expected.UniqueId -and
+echo(            $now[0].DriveLetter -eq $Expected.DriveLetter -and $now[0].DriveType -eq 'Fixed' -and
+echo(            $now[0].FileSystem -eq $Expected.FileSystem^)
+echo(    }
+echo(    catch {
+echo(        Write-RescueLog -Level 'WARN' -Message ^"Could not recheck $^($Expected.DriveLetter^): $^($_.Exception.Message^)^"
+echo(        return $false
+echo(    }
+echo(}
+echo(
+echo(if ^($MyInvocation.InvocationName -eq '.'^) { return }
+echo(if ^($DryRun^) {
+echo(    Write-Host 'Dry run: optimize lettered fixed volumes with defrag /O. Boot optimization requires a confirmed system HDD. No optimization started.'
+echo(    exit 0
+echo(}
+echo($dir = Join-Path ^([Environment]::GetFolderPath^('Windows'^)^) 'Logs\WindowsRescue'
+echo(if ^(-not ^(Test-Path -LiteralPath $dir^)^) {
+echo(    New-Item -ItemType Directory -Path $dir -Force ^| Out-Null
+echo(}
+echo($script:RescueLog = Join-Path $dir ^('optimize_drives_{0}.log' -f ^(Get-Date -Format 'yyyyMMdd_HHmmss'^)^)
+echo($failed = $false
+echo(try {
+echo(    $media = Get-SystemMediaType
+echo(}
+echo(catch {
+echo(    $media = 'Unknown'
+echo(    Write-RescueLog -Level 'WARN' -Message ^(^"Could not read the system disk media type: {0}^" -f $_.Exception.Message^)
+echo(}
+echo(Write-RescueLog -Level 'INFO' -Message ^"System drive media type: $media^"
+echo(
+echo($systemDrive = [IO.Path]::GetPathRoot^([Environment]::SystemDirectory^).TrimEnd^('\'^)
+echo($targets = @^(Get-DriveOptimizationTarget^)
+echo(if ^($targets.Count -eq 0^) { throw 'No supported fixed volumes with drive letters found.' }
+echo(foreach ^($selected in $targets^) {
+echo(    $target = ^"$^($selected.DriveLetter^):^"
+echo(    if ^(-not ^(Test-OptimizationTarget $selected^)^) {
+echo(        Write-RescueLog -Level 'ERROR' -Message ^"Skipping $target because its identity or eligibility changed.^"
+echo(        $failed = $true
+echo(        continue
+echo(    }
+echo(    $optimize = Invoke-Defrag -Arguments @^($target, '/O', '/H'^)
+echo(    if ^($optimize -ne 0^) {
+echo(        $failed = $true
+echo(        Write-RescueLog -Level 'ERROR' -Message ^"defrag $target /O failed with exit code $optimize.^"
+echo(    }
+echo(}
+echo(
+echo($bootTarget = @^($targets ^| Where-Object { ^"$^($_.DriveLetter^):^" -eq $systemDrive }^)
+echo(if ^(-not $failed -and $media -eq 'HDD' -and $bootTarget.Count -eq 1^) {
+echo(    if ^(^(Get-SystemMediaType^) -ne 'HDD' -or -not ^(Test-OptimizationTarget $bootTarget[0]^)^) {
+echo(        Write-RescueLog -Level 'ERROR' -Message 'The system HDD target changed before boot optimization; skipping it.'
+echo(        exit 1
+echo(    }
+echo(    $boot = Invoke-Defrag -Arguments @^($systemDrive, '/B', '/H'^)
+echo(    if ^($boot -eq 0^) {
+echo(        Write-RescueLog -Level 'OK' -Message 'Boot optimization finished.'
+echo(    }
+echo(    else {
+echo(        $failed = $true
+echo(        Write-RescueLog -Level 'ERROR' -Message ^"Boot optimization failed with exit code $boot.^"
+echo(    }
+echo(}
+echo(else {
+echo(    Write-RescueLog -Level 'INFO' -Message 'Skipped boot optimization: it requires successful optimization and a confirmed fixed system HDD.'
+echo(}
+echo(
+echo(Write-RescueLog -Level 'INFO' -Message ^(^"Log: {0}^" -f $script:RescueLog^)
+echo(if ^($failed^) { exit 1 }
+echo(exit 0
 ) > "%WR_PS1%"
-if not exist "%WR_PS1%" (
-    echo ERROR: Could not write the helper script.
-    exit /b 1
-)
+if errorlevel 1 exit /b 1
+if not exist "%WR_PS1%" exit /b 1
 exit /b 0
-
-rem Subroutine :pause_end.
-:pause_end
-timeout /t 10 /nobreak >nul 2>&1
-if errorlevel 1 ping -n 11 127.0.0.1 >nul
-exit /b 0
-
