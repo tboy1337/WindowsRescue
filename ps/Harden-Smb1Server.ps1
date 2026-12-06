@@ -1,0 +1,1 @@
+$ErrorActionPreference = 'Stop'; try { Set-SmbServerConfiguration -EnableSMB1Protocol $false -Force; if ((Get-SmbServerConfiguration).EnableSMB1Protocol) { Write-Output 'SMB1 server still enabled after change'; exit 2 }; exit 0 } catch { Write-Output $_.Exception.Message; exit 1 }

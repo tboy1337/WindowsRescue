@@ -4,7 +4,9 @@
 ![License](https://img.shields.io/badge/License-CRL-green?style=flat-square)
 ![Version](https://img.shields.io/badge/Version-2.0.0-brightgreen?style=flat-square)
 
-WindowsRescue is a set of double-click Windows 10 and Windows 11 repair scripts. Each script is a `.cmd` file. Scripts that need PowerShell write a temporary `.ps1` under `%TEMP%`, run it, and delete it.
+WindowsRescue is a set of double-click Windows 10 and Windows 11 repair scripts. Each script is a `.cmd` file. Scripts that need PowerShell keep that PowerShell in the `.cmd` file, write a temporary `.ps1` under `%TEMP%`, run it, and delete it.
+
+The repository also keeps a decoded copy of that PowerShell for tests and PSScriptAnalyzer. Those copies are the `.ps1` files next to the batch files, plus the short commands under `ps\` and `Misc\Invoke-SpeechMessage.ps1`. The batch files do not call those copies.
 
 This is not a non-destructive toolkit. Some scripts reset networking, restore the firewall, rename Windows Update caches, delete temporary files, or restart the computer after a confirmation. Read the list below before you run one.
 
@@ -25,9 +27,10 @@ Right-click a `.cmd` file and choose **Run as administrator** when the script sa
 
 `Misc\repair_ubuntu.sh` is for Ubuntu and other Debian-family systems, including Ubuntu on WSL. It is not a Windows script.
 
-The checks in `tests\` extract the PowerShell from the `.cmd` files and test the decisions that can be proven without changing this PC. They do not run DISM, chkdsk, Disk Cleanup, the network resets, winget upgrade, or hardening.
+The checks in `tests\` compare each checked-in `.ps1` with the PowerShell still embedded in its `.cmd` file, then test the decisions that can be proven without changing this PC. They do not run DISM, chkdsk, Disk Cleanup, the network resets, winget upgrade, or hardening. The same run fails if PSScriptAnalyzer reports an error or a warning.
 
 ```powershell
+Import-Module Pester -MinimumVersion 5.0
 Invoke-Pester -Path .\tests\WindowsRescue.Tests.ps1
 ```
 

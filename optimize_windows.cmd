@@ -416,11 +416,13 @@ echo(
 echo(function Save-Baseline {
 echo(    [CmdletBinding(^)]
 echo(    param(^)
+echo(    # @^(^) on a generic List throws under Set-StrictMode 2 in Windows PowerShell 5.1.
+echo(    $items = @(foreach ($item in $script:Baseline^) { $item }^)
 echo(    $document = [ordered]@{
 echo(        Version  = 1
 echo(        Updated  = (Get-Date^).ToString('o'^)
 echo(        Computer = $env:COMPUTERNAME
-echo(        Items    = @($script:Baseline^)
+echo(        Items    = $items
 echo(    }
 echo(    $json = ConvertTo-Json -InputObject $document -Depth 6
 echo(    $temporary = $script:BaselineFile + '.tmp'

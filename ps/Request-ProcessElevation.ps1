@@ -1,0 +1,1 @@
+try { $a = @('/d','/c', ('call "{0}" {1}' -f $env:SCRIPT_PATH, $env:SCRIPT_ARGS)); Start-Process -FilePath $env:ComSpec -Verb RunAs -ArgumentList $a -ErrorAction Stop; exit 0 } catch { Write-Output $_.Exception.Message; exit 1 }

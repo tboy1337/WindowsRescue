@@ -6,5 +6,7 @@
         'PSUseShouldProcessForStateChangingFunctions'
         # The console window is the user interface of every script.
         'PSAvoidUsingWriteHost'
+        # Tests replace built-in commands with stubs so a repair is not started.
+        'PSAvoidOverwritingBuiltInCmdlets'
     )
 }
