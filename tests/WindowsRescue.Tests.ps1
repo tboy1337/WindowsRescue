@@ -27,7 +27,7 @@ Describe 'Checked-in scripts match the batch files' {
         @{ Name = 'Misc\repair_volumes.ps1' }
     ) {
         $command = Join-Path $script:Root ([System.IO.Path]::ChangeExtension($Name, '.cmd'))
-        $checkedIn = Join-Path $script:Root $Name
+        $checkedIn = Get-RescueScriptPath -Name $Name
         $extracted = Join-Path $TestDrive ('extract_' + [guid]::NewGuid().ToString('N') + '.ps1')
         $previous = $env:WINDOWSRESCUE_EXTRACT
         $env:WINDOWSRESCUE_EXTRACT = $extracted
@@ -128,7 +128,7 @@ Describe 'Winget update result codes' {
 
 Describe 'PATH cleaner' {
     BeforeAll {
-        . (Join-Path $script:Root 'repair_path.ps1')
+        . (Get-RescueScriptPath -Name 'repair_path.ps1')
     }
 
     It 'drops empty entries and case-insensitive duplicates and keeps a missing folder' {
@@ -213,7 +213,7 @@ Describe 'PATH cleaner' {
 
 Describe 'Drive repair decisions' {
     BeforeAll {
-        . (Join-Path $script:Root 'repair_drive.ps1')
+        . (Get-RescueScriptPath -Name 'repair_drive.ps1')
     }
 
     It 'scans NTFS online for a quick check and does not reboot' {
@@ -259,7 +259,7 @@ Describe 'Drive repair decisions' {
 
     It 'does not contain an immediate one-second reboot' {
         $cmd = Get-Content -LiteralPath (Join-Path $script:Root 'repair_drive.cmd') -Raw
-        $scriptText = Get-Content -LiteralPath (Join-Path $script:Root 'repair_drive.ps1') -Raw
+        $scriptText = Get-Content -LiteralPath (Get-RescueScriptPath -Name 'repair_drive.ps1') -Raw
         $cmd | Should -Not -Match 'shutdown /r /t 1'
         $scriptText | Should -Not -Match 'shutdown /r /t 1'
     }
@@ -269,7 +269,7 @@ Describe 'optimize_windows arguments' {
     BeforeAll {
         $script:PreviousNorun = $env:OPTWIN_NORUN
         $env:OPTWIN_NORUN = '1'
-        $scriptBlock = [scriptblock]::Create([System.IO.File]::ReadAllText((Join-Path $script:Root 'optimize_windows.ps1')))
+        $scriptBlock = [scriptblock]::Create([System.IO.File]::ReadAllText((Get-RescueScriptPath -Name 'optimize_windows.ps1')))
         if (Get-Module -Name RescueOptimize) { Remove-Module -Name RescueOptimize -Force }
         $module = New-Module -Name RescueOptimize -ScriptBlock $scriptBlock
         Import-Module -ModuleInfo $module -Force -Global -DisableNameChecking
@@ -415,7 +415,7 @@ Describe 'Volume scan decisions' {
 
 Describe 'Windows Update reset' {
     BeforeAll {
-        Import-RescueScriptFunction -Path (Join-Path $script:Root 'reset_windows_update.ps1') -Name RescueReset
+        Import-RescueScriptFunction -Path (Get-RescueScriptPath -Name 'reset_windows_update.ps1') -Name RescueReset
     }
 
     AfterAll {
@@ -499,7 +499,7 @@ Describe 'Windows Update reset' {
 
 Describe 'Free space temp deletion' {
     BeforeAll {
-        Import-RescueScriptFunction -Path (Join-Path $script:Root 'free_space_cleanup.ps1') -Name RescueFreeSpace
+        Import-RescueScriptFunction -Path (Get-RescueScriptPath -Name 'free_space_cleanup.ps1') -Name RescueFreeSpace
     }
 
     AfterAll {
@@ -544,7 +544,7 @@ Describe 'Free space temp deletion' {
 
 Describe 'Certificate repair arguments' {
     It 'calls certutil with the trust-list and private-key repair verbs' {
-        $text = [System.IO.File]::ReadAllText((Join-Path $script:Root 'repair_certificates.ps1'))
+        $text = [System.IO.File]::ReadAllText((Get-RescueScriptPath -Name 'repair_certificates.ps1'))
         foreach ($token in @('-syncWithWU', '-generateSSTFromWU', '-verifyCTL', 'AuthRootWU', 'DisallowedWU', '-urlcache', '-PolicyCache', '-repairstore')) {
             $text.Contains($token) | Should -BeTrue -Because "the certificate script should contain $token"
         }
@@ -553,7 +553,7 @@ Describe 'Certificate repair arguments' {
 
 Describe 'Drive optimization' {
     BeforeAll {
-        Import-RescueScriptFunction -Path (Join-Path $script:Root 'optimize_drives.ps1') -Name RescueDrives
+        Import-RescueScriptFunction -Path (Get-RescueScriptPath -Name 'optimize_drives.ps1') -Name RescueDrives
     }
 
     AfterAll {
@@ -580,7 +580,7 @@ Describe 'Drive optimization' {
     }
 
     It 'runs boot optimization only for a hard disk' {
-        $text = [System.IO.File]::ReadAllText((Join-Path $script:Root 'optimize_drives.ps1'))
+        $text = [System.IO.File]::ReadAllText((Get-RescueScriptPath -Name 'optimize_drives.ps1'))
         $text | Should -Match "Invoke-Defrag -Arguments @\('/C', '/O', '/H'\)"
         $text | Should -Match '\$media -eq ''HDD'''
         $text | Should -Match "'/B'"
@@ -589,7 +589,7 @@ Describe 'Drive optimization' {
 
 Describe 'Network native commands' {
     BeforeAll {
-        Import-RescueScriptFunction -Path (Join-Path $script:Root 'repair_network_issues.ps1') -Name RescueNetwork
+        Import-RescueScriptFunction -Path (Get-RescueScriptPath -Name 'repair_network_issues.ps1') -Name RescueNetwork
     }
 
     AfterAll {
@@ -605,8 +605,8 @@ Describe 'Network native commands' {
 
 Describe 'Security and account logs' {
     BeforeAll {
-        Import-RescueScriptFunction -Path (Join-Path $script:Root 'repair_security_issues.ps1') -Name RescueSecurity
-        Import-RescueScriptFunction -Path (Join-Path $script:Root 'repair_user_account_issues.ps1') -Name RescueAccounts
+        Import-RescueScriptFunction -Path (Get-RescueScriptPath -Name 'repair_security_issues.ps1') -Name RescueSecurity
+        Import-RescueScriptFunction -Path (Get-RescueScriptPath -Name 'repair_user_account_issues.ps1') -Name RescueAccounts
     }
 
     AfterAll {
@@ -630,7 +630,7 @@ Describe 'Security and account logs' {
 
 Describe 'Windows Update helpers' {
     BeforeAll {
-        Import-RescueScriptFunction -Path (Join-Path $script:Root 'update_windows.ps1') -Name RescueWindowsUpdate
+        Import-RescueScriptFunction -Path (Get-RescueScriptPath -Name 'update_windows.ps1') -Name RescueWindowsUpdate
     }
 
     AfterAll {
@@ -677,7 +677,7 @@ Describe 'Windows Update helpers' {
 
 Describe 'Store helpers' {
     BeforeAll {
-        Import-RescueScriptFunction -Path (Join-Path $script:Root 'update_windows_store.ps1') -Name RescueStore
+        Import-RescueScriptFunction -Path (Get-RescueScriptPath -Name 'update_windows_store.ps1') -Name RescueStore
     }
 
     AfterAll {
@@ -1016,7 +1016,7 @@ Describe 'Safety guards' {
             'Local Area Connection'
         )
         foreach ($file in $files) {
-            $text = Get-Content -LiteralPath (Join-Path $script:Root $file) -Raw
+            $text = Get-Content -LiteralPath (Get-RescueScriptPath -Name $file) -Raw
             foreach ($token in $forbidden) {
                 $text.Contains($token) | Should -BeFalse -Because "$file still contains $token"
             }

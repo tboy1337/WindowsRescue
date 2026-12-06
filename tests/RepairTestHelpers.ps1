@@ -6,6 +6,22 @@ function Get-RescueRoot {
     return (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 }
 
+# Full decoded scripts live in powershell\. Paths that already name a folder
+# (Misc\, ps\) stay relative to the repository root.
+function Get-RescueScriptPath {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)]
+        [string]$Name
+    )
+
+    $root = Get-RescueRoot
+    if ([System.IO.Path]::GetFileName($Name) -eq $Name) {
+        return (Join-Path (Join-Path $root 'powershell') $Name)
+    }
+    return (Join-Path $root $Name)
+}
+
 # Reads the PowerShell text of every -Command "..." in a batch file.
 # cmd passes \" through to Windows PowerShell as a literal double quote.
 function Get-EmbeddedCommandText {

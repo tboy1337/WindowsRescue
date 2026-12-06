@@ -6,7 +6,7 @@
 
 WindowsRescue is a set of double-click Windows 10 and Windows 11 repair scripts. Each script is a `.cmd` file. Scripts that need PowerShell keep that PowerShell in the `.cmd` file, write a temporary `.ps1` under `%TEMP%`, run it, and delete it.
 
-The repository also keeps a decoded copy of that PowerShell for tests and PSScriptAnalyzer. Those copies are the `.ps1` files next to the batch files, plus the short commands under `ps\` and `Misc\Invoke-SpeechMessage.ps1`. The batch files do not call those copies.
+The repository also keeps a decoded copy of that PowerShell for tests and PSScriptAnalyzer. The full scripts are in `powershell\` and `Misc\`. The short commands are under `ps\` and `Misc\Invoke-SpeechMessage.ps1`. The batch files do not call those copies.
 
 This is not a non-destructive toolkit. Some scripts reset networking, restore the firewall, rename Windows Update caches, delete temporary files, or restart the computer after a confirmation. Read the list below before you run one.
 
