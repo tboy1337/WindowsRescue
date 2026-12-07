@@ -11,7 +11,7 @@ set "WR_PS1=%WR_DIR%\run.ps1"
 call :write_ps1
 if errorlevel 1 goto :write_failed
 set "STAMP=%RANDOM%_%RANDOM%"
-for /f "usebackq delims=" %%T in (`"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -Command "Get-Date -Format yyyyMMdd-HHmmss"`) do set "STAMP=%%T_%RANDOM%_%RANDOM%"
+for /f "usebackq delims=" %%T in (`%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe -NoLogo -NoProfile -NonInteractive -Command "Get-Date -Format yyyyMMdd-HHmmss"`) do set "STAMP=%%T_%RANDOM%_%RANDOM%"
 set "REPORT_DIR=%~dp0"
 if not defined WINDOWSRESCUE_SYSINFO set "WINDOWSRESCUE_SYSINFO=%REPORT_DIR%SystemInfo_%STAMP%.txt"
 "%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -ExecutionPolicy RemoteSigned -File "%WR_PS1%"

@@ -31,7 +31,7 @@ set "LOGDIR=%LOCALAPPDATA%\WindowsRescue"
 if not exist "%LOGDIR%\" md "%LOGDIR%" >nul 2>&1
 if not exist "%LOGDIR%\" exit /b 1
 set "STAMP=%RANDOM%%RANDOM%"
-for /f "usebackq delims=" %%T in (`"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -Command "Get-Date -Format yyyyMMdd_HHmmss"`) do set "STAMP=%%T"
+for /f "usebackq delims=" %%T in (`%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe -NoLogo -NoProfile -NonInteractive -Command "Get-Date -Format yyyyMMdd_HHmmss"`) do set "STAMP=%%T"
 set /a "WR_LOG_TRIES=0"
 
 :reserve_log

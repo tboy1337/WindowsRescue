@@ -509,13 +509,14 @@ Describe 'Logging and native command boundaries' {
     It 'compares both effective CTLs with the corresponding synchronized cabinet members' {
         . (Join-Path $root 'powershell\repair_certificates.ps1')
         $work = [IO.Directory]::CreateDirectory((Join-Path $TestDrive 'CTL fixture')).FullName
-        $stub = Join-Path $work 'expand.cmd'
-        [IO.File]::WriteAllLines($stub, @('@echo off', 'if not exist "%~1" exit /b 7',
-                'if "%~2"=="-F:authroot.stl" if "%~nx1"=="authrootstl.cab" exit /b 0',
-                'if "%~2"=="-F:disallowedcert.stl" if "%~nx1"=="disallowedcertstl.cab" exit /b 0', 'exit /b 8'))
+        $stub = Join-Path $work 'extrac32.cmd'
+        [IO.File]::WriteAllLines($stub, @('@echo off', 'if /I not "%~1"=="/Y" exit /b 8', 'if /I not "%~2"=="/L" exit /b 8',
+                'if not exist "%~4" exit /b 7',
+                'if /I "%~nx4"=="authrootstl.cab" exit /b 0',
+                'if /I "%~nx4"=="disallowedcertstl.cab" exit /b 0', 'exit /b 8'))
         function Join-Path {
             param($Path, $ChildPath)
-            if ($ChildPath -eq 'System32\expand.exe') { return $stub }
+            if ($ChildPath -eq 'System32\extrac32.exe') { return $stub }
             [IO.Path]::Combine($Path, $ChildPath)
         }
         $fixture = @{ EncodedCtl = [byte[]](9, 7); DisallowedCertEncodedCtl = [byte[]](2, 1); Attempts = 0 }
@@ -545,6 +546,29 @@ Describe 'Logging and native command boundaries' {
         $fixture.Attempts | Should -Be 2
         [IO.File]::Delete((Join-Path $work 'disallowedcertstl.cab'))
         { Update-EffectiveTrustList $work 'DisallowedWU' } | Should -Throw '*Cannot extract*'
+    }
+
+    It 'extracts the CTL member from the cabinet instead of copying the cabinet' {
+        . (Join-Path $root 'powershell\repair_certificates.ps1')
+        $work = [IO.Directory]::CreateDirectory((Join-Path $TestDrive 'realcab')).FullName
+        $member = Join-Path $work 'authroot.stl'
+        $payload = [byte[]](9, 7, 5)
+        [IO.File]::WriteAllBytes($member, $payload)
+        $cab = Join-Path $work 'authrootstl.cab'
+        $make = Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\makecab.exe') -ArgumentList @($member, $cab) -Wait -PassThru -WindowStyle Hidden
+        $make.ExitCode | Should -Be 0
+        Remove-Item -LiteralPath $member
+        $fixture = @{ EncodedCtl = $payload }
+        function Get-ItemProperty {
+            param($LiteralPath)
+            if ($LiteralPath -ne 'HKLM:\SOFTWARE\Microsoft\SystemCertificates\AuthRoot\AutoUpdate') {
+                throw 'Unexpected cache lookup'
+            }
+            return $fixture
+        }
+        function Invoke-Certutil { throw 'cache refresh should not run when the lists match' }
+        { Update-EffectiveTrustList $work 'AuthRootWU' } | Should -Not -Throw
+        [IO.File]::ReadAllBytes($member) | Should -Be $payload
     }
     It 'requires a successful ICMP status and always disposes the probe' {
         . (Join-Path $root 'powershell\repair_network_issues.ps1')

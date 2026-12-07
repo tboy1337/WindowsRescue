@@ -21,7 +21,7 @@ exit /b 1
 set "LOGDIR=%SystemRoot%\Logs\WindowsRescue"
 if not exist "%LOGDIR%\" md "%LOGDIR%" >nul 2>&1
 set "STAMP=%RANDOM%%RANDOM%"
-for /f "usebackq delims=" %%T in (`"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -Command "Get-Date -Format yyyyMMdd_HHmmss"`) do set "STAMP=%%T"
+for /f "usebackq delims=" %%T in (`%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe -NoLogo -NoProfile -NonInteractive -Command "Get-Date -Format yyyyMMdd_HHmmss"`) do set "STAMP=%%T"
 set "LOGFILE=%LOGDIR%\wmi_%STAMP%.log"
 >>"%LOGFILE%" echo WMI repair started.
 

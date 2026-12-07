@@ -28,9 +28,11 @@ function Update-EffectiveTrustList {
     param([string]$Work, [ValidateSet('AuthRootWU', 'DisallowedWU')][string]$List)
     if ($List -eq 'AuthRootWU') { $cab = 'authrootstl.cab'; $file = 'authroot.stl'; $value = 'EncodedCtl' }
     else { $cab = 'disallowedcertstl.cab'; $file = 'disallowedcert.stl'; $value = 'DisallowedCertEncodedCtl' }
-    $expand = Join-Path $env:SystemRoot 'System32\expand.exe'
-    & $expand (Join-Path $Work $cab) "-F:$file" $Work | Out-Host
+    # expand.exe -F copies these cabinets onto themselves. extrac32 extracts the member.
+    $extract = Join-Path $env:SystemRoot 'System32\extrac32.exe'
+    & $extract '/Y' '/L' $Work (Join-Path $Work $cab) | Out-Host
     if ($LASTEXITCODE -ne 0) { throw "Cannot extract $file from $cab (exit $LASTEXITCODE)." }
+    if (-not (Test-Path -LiteralPath (Join-Path $Work $file))) { throw "Cannot extract $file from $cab." }
     $download = [IO.File]::ReadAllBytes((Join-Path $Work $file))
     if (-not $download.Length) { throw "Synchronized $file is empty." }
     $reference = [Convert]::ToBase64String($download)

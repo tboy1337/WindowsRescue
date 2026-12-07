@@ -73,9 +73,11 @@ echo(function Update-EffectiveTrustList {
 echo(    param^([string]$Work, [ValidateSet^('AuthRootWU', 'DisallowedWU'^)][string]$List^)
 echo(    if ^($List -eq 'AuthRootWU'^) { $cab = 'authrootstl.cab'; $file = 'authroot.stl'; $value = 'EncodedCtl' }
 echo(    else { $cab = 'disallowedcertstl.cab'; $file = 'disallowedcert.stl'; $value = 'DisallowedCertEncodedCtl' }
-echo(    $expand = Join-Path $env:SystemRoot 'System32\expand.exe'
-echo(    ^& $expand ^(Join-Path $Work $cab^) ^"-F:$file^" $Work ^| Out-Host
+echo(    # expand.exe -F copies these cabinets onto themselves. extrac32 extracts the member.
+echo(    $extract = Join-Path $env:SystemRoot 'System32\extrac32.exe'
+echo(    ^& $extract '/Y' '/L' $Work ^(Join-Path $Work $cab^) ^| Out-Host
 echo(    if ^($LASTEXITCODE -ne 0^) { throw ^"Cannot extract $file from $cab ^(exit $LASTEXITCODE^).^" }
+echo(    if ^(-not ^(Test-Path -LiteralPath ^(Join-Path $Work $file^)^)^) { throw ^"Cannot extract $file from $cab.^" }
 echo(    $download = [IO.File]::ReadAllBytes^(^(Join-Path $Work $file^)^)
 echo(    if ^(-not $download.Length^) { throw ^"Synchronized $file is empty.^" }
 echo(    $reference = [Convert]::ToBase64String^($download^)
