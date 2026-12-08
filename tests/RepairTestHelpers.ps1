@@ -6,8 +6,8 @@ function Get-RescueRoot {
     return (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 }
 
-# Full decoded scripts live in powershell\. Paths that already name a folder
-# (Misc\, ps\) stay relative to the repository root.
+# Full decoded scripts live in powershell\. A path that already names a folder
+# stays relative to the repository root.
 function Get-RescueScriptPath {
     [CmdletBinding()]
     param(
@@ -83,16 +83,20 @@ function Get-RescuePayloadPair {
         $relative = $cmd.FullName.Substring($Root.Length + 1)
         $inventory[$relative] = $true
     }
+    # Decoded copies live only in powershell\. A Misc launcher pairs with
+    # powershell\<leaf>.ps1 so a same-named root script is not invented.
     $sources = @(Get-ChildItem (Join-Path $Root 'powershell') -Recurse -File -Filter '*.ps1')
-    $sources += @(Get-ChildItem (Join-Path $Root 'Misc') -Recurse -File -Filter '*.ps1' |
-        Where-Object { $_.FullName -ne (Join-Path $Root 'Misc\Invoke-SpeechMessage.ps1') })
     foreach ($source in $sources) {
-        $relative = $source.FullName.Substring($Root.Length + 1) -replace '^powershell\\', ''
-        $inventory[[IO.Path]::ChangeExtension($relative, '.cmd')] = $true
+        $leaf = [IO.Path]::GetFileName([IO.Path]::ChangeExtension($source.Name, '.cmd'))
+        $miscLauncher = Join-Path 'Misc' $leaf
+        if (Test-Path -LiteralPath (Join-Path $Root $miscLauncher)) {
+            $inventory[$miscLauncher] = $true
+        } else {
+            $inventory[$leaf] = $true
+        }
     }
     foreach ($relative in $inventory.Keys | Sort-Object) {
-        $ps1 = [IO.Path]::ChangeExtension($relative, '.ps1')
-        if ($relative -notlike 'Misc\*') { $ps1 = Join-Path 'powershell' $ps1 }
+        $ps1 = Join-Path 'powershell' ([IO.Path]::GetFileName([IO.Path]::ChangeExtension($relative, '.ps1')))
         @{ Name = $relative; Command = Join-Path $Root $relative; Copy = Join-Path $Root $ps1 }
     }
 }

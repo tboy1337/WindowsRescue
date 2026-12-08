@@ -33,8 +33,11 @@ Describe 'Checked-in scripts match the batch files' {
         [IO.File]::WriteAllText((Join-Path $root 'optimizer.cmd'), ":OPTWIN_PAYLOAD`r`n")
         [IO.File]::WriteAllText((Join-Path $root 'powershell\decoded.ps1'), '')
         [IO.File]::WriteAllText((Join-Path $root 'Misc\other.ps1'), '')
-        $inventory = @(Get-RescuePayloadPair $root | ForEach-Object { $_.Name })
-        $inventory | Should -Be @('decoded.cmd', 'Misc\other.cmd', 'optimizer.cmd', 'standalone.cmd')
+        [IO.File]::WriteAllText((Join-Path $root 'Misc\wrapped.cmd'), ":write_ps1`r`n")
+        $pairs = @(Get-RescuePayloadPair $root)
+        $pairs.Name | Should -Be @('decoded.cmd', 'Misc\wrapped.cmd', 'optimizer.cmd', 'standalone.cmd')
+        ($pairs | Where-Object Name -eq 'Misc\wrapped.cmd').Copy |
+            Should -Be (Join-Path $root 'powershell\wrapped.ps1')
     }
 
     It 'extracts <Name> byte-for-byte without running its payload' -ForEach $pairs {
@@ -82,7 +85,6 @@ Describe 'Inline commands match the batch files' {
             }
         }
         $copies = @(Get-ChildItem -LiteralPath (Join-Path $script:Root 'ps') -Filter '*.ps1' -File)
-        $copies += @(Get-Item -LiteralPath (Join-Path $script:Root 'Misc\Invoke-SpeechMessage.ps1'))
         $texts = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::Ordinal)
         foreach ($copy in $copies) {
             $text = [System.IO.File]::ReadAllText($copy.FullName).TrimEnd("`r", "`n")
@@ -354,8 +356,8 @@ Describe 'optimize_windows arguments' {
 
 Describe 'System information and Wi-Fi helpers' {
     BeforeAll {
-        . (Join-Path $script:Root 'Misc\get_system_info.ps1')
-        . (Join-Path $script:Root 'Misc\WiFiPasswords.ps1')
+        . (Join-Path $script:Root 'powershell\get_system_info.ps1')
+        . (Join-Path $script:Root 'powershell\WiFiPasswords.ps1')
     }
 
     It 'names DDR4 and DDR5 from the SMBIOS memory type' {
@@ -390,7 +392,7 @@ Describe 'System information and Wi-Fi helpers' {
 
 Describe 'Volume scan decisions' {
     BeforeAll {
-        . (Join-Path $script:Root 'Misc\repair_volumes.ps1')
+        . (Join-Path $script:Root 'powershell\repair_volumes.ps1')
     }
 
     It 'classifies scan text' {
@@ -717,7 +719,7 @@ Describe 'Store helpers' {
 
 Describe 'Print queue helpers' {
     BeforeAll {
-        Import-RescueScriptFunction -Path (Join-Path $script:Root 'Misc\print_queue_viewer.ps1') -Name RescuePrint
+        Import-RescueScriptFunction -Path (Join-Path $script:Root 'powershell\print_queue_viewer.ps1') -Name RescuePrint
     }
 
     AfterAll {
@@ -731,7 +733,7 @@ Describe 'Print queue helpers' {
             { & (Get-Module RescuePrint) { Wait-ForUserKey } } | Should -Not -Throw
         }
         else {
-            $text = [System.IO.File]::ReadAllText((Join-Path $script:Root 'Misc\print_queue_viewer.ps1'))
+            $text = [System.IO.File]::ReadAllText((Join-Path $script:Root 'powershell\print_queue_viewer.ps1'))
             $text | Should -Match 'IsInputRedirected'
         }
     }
@@ -824,7 +826,7 @@ public class RescueSpeechProbe {
         }
         [RescueSpeechProbe]::Spoken = $null
         $env:TTS_MESSAGE = 'rescue-speech-test'
-        $source = [System.IO.File]::ReadAllText((Join-Path $script:Root 'Misc\Invoke-SpeechMessage.ps1'))
+        $source = [System.IO.File]::ReadAllText((Join-Path $script:Root 'ps\Invoke-SpeechMessage.ps1'))
         $source = $source.Replace('Add-Type -AssemblyName System.Speech; ', '')
         $source = $source.Replace('System.Speech.Synthesis.SpeechSynthesizer', 'RescueSpeechProbe')
         & ([scriptblock]::Create($source))

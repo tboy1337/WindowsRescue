@@ -46,7 +46,7 @@ Describe 'Storage preview and packaging' {
 
     It 'previews the checked-in <_> without requiring elevation' -ForEach @(
         'powershell\repair_drive', 'powershell\optimize_drives',
-        'powershell\free_space_cleanup', 'Misc\repair_volumes'
+        'powershell\free_space_cleanup', 'powershell\repair_volumes'
     ) {
         function New-Item { throw 'Preview attempted a write.' }
         function Add-Content { throw 'Preview attempted a write.' }
@@ -61,7 +61,7 @@ Describe 'Storage preview and packaging' {
 
 Describe 'Repair outcomes and restart consent' {
     BeforeAll {
-        . (Join-Path $script:StorageRoot 'Misc\repair_volumes.ps1')
+        . (Join-Path $script:StorageRoot 'powershell\repair_volumes.ps1')
         . (Join-Path $script:StorageRoot 'powershell\repair_drive.ps1')
     }
     It 'only spot-fixes an explicit provider request' {

@@ -1,9 +1,10 @@
 BeforeAll {
     . (Join-Path $PSScriptRoot 'RepairTestHelpers.ps1')
-    $script:Misc = Join-Path (Split-Path $PSScriptRoot -Parent) 'Misc'
-    . (Join-Path $script:Misc 'get_system_info.ps1')
-    . (Join-Path $script:Misc 'WiFiPasswords.ps1')
-    . (Join-Path $script:Misc 'print_queue_viewer.ps1')
+    $script:Root = Get-RescueRoot
+    $script:Misc = Join-Path $script:Root 'Misc'
+    . (Join-Path $script:Root 'powershell\get_system_info.ps1')
+    . (Join-Path $script:Root 'powershell\WiFiPasswords.ps1')
+    . (Join-Path $script:Root 'powershell\print_queue_viewer.ps1')
 }
 
 Describe 'System report privacy and publication' {
@@ -86,7 +87,7 @@ Describe 'Embedded miscellaneous helper extraction' {
         $cmd = Join-Path ([Environment]::SystemDirectory) 'cmd.exe'
         Invoke-RescueTestProcess $cmd ('/d /v:off /s /c ""{0}""' -f $staged) $dir $environment | Should -Be 0
         (Get-FileHash -LiteralPath $dest).Hash |
-            Should -BeExactly (Get-FileHash -LiteralPath (Join-Path $script:Misc "$Name.ps1")).Hash
+            Should -BeExactly (Get-FileHash -LiteralPath (Join-Path $script:Root "powershell\$Name.ps1")).Hash
     }
 
     It 'rejects a missing or too-late report extraction gate without launching anything' {
@@ -197,7 +198,7 @@ Describe 'Print queue target and cancellation' {
 
 Describe 'Speech payload with fake synthesizer' {
     BeforeAll {
-        $script:Speech = [IO.File]::ReadAllText((Join-Path $script:Misc 'Invoke-SpeechMessage.ps1')).TrimEnd()
+        $script:Speech = [IO.File]::ReadAllText((Join-Path $script:Root 'ps\Invoke-SpeechMessage.ps1')).TrimEnd()
         $wrapper = [IO.File]::ReadAllText((Join-Path $script:Misc 'tts.cmd'))
         $script:Inline = [regex]::Match($wrapper,'(?m)-Command "([^\r\n]+)"').Groups[1].Value
         if (-not ('MiscSpeechFixture' -as [type])) {
