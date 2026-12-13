@@ -101,7 +101,6 @@ if defined DRYRUN (
 )
 if not defined PROCESSOR_ARCHITEW6432 goto :arch_ok
 rem The outer quotes delimit the command string and the inner quotes protect the script path.
-rem LINT:IGNORE E028
 "%SystemRoot%\Sysnative\cmd.exe" /d /c ""%SCRIPT_PATH%" %SCRIPT_ARGS%"
 exit /b %errorlevel%
 
@@ -174,7 +173,6 @@ netsh advfirewall export "%BACKUP_DIR%\firewall_before.wfw" >>"%LOGFILE%" 2>&1
 if errorlevel 1 (
     set "SKIP_FIREWALL=1"
 rem The report subroutine takes three arguments; spaces are inside message strings.
-rem LINT:IGNORE S014
     call :report 1 "" "Firewall backup failed; firewall changes withheld"
 )
 
@@ -192,7 +190,6 @@ if not errorlevel 1 goto :capture_ps
 :service_backup_failed
 set "SKIP_SERVICES=1"
 rem The report subroutine takes three arguments; spaces are inside message strings.
-rem LINT:IGNORE S014
 call :report 1 "" "RemoteRegistry backup failed; service changes withheld"
 
 :capture_ps
@@ -205,7 +202,6 @@ reg export "HKLM\SYSTEM\CurrentControlSet\Services\NetBT\Parameters\Interfaces" 
 if errorlevel 1 (
     set "SKIP_NETBIOS=1"
 rem The report subroutine takes three arguments; spaces are inside message strings.
-rem LINT:IGNORE S014
     call :report 1 "" "NetBIOS backup failed; adapter changes withheld"
 )
 
@@ -331,6 +327,7 @@ set "RC=%errorlevel%"
 if "%RC%"=="0" goto :smb_server_ok
 set "WR_ARG_23=[WARNING] Set-SmbServerConfiguration failed (exit code %RC%); trying registry"
 set "WR_ARG_23=%WR_ARG_23% fallback..."
+rem LINT:IGNORE E006
 call :log "%WR_ARG_23%"
 
 :smb_registry
@@ -350,6 +347,7 @@ call :log "%WR_ARG_26%"
 set "RC=%errorlevel%"
 set "WR_ARG_27=SMB1 client feature checked (disabled if it was present)"
 set "WR_ARG_28=Could not check or disable the SMB1Protocol optional feature (see log)"
+rem LINT:IGNORE E006
 call :report %RC% "%WR_ARG_27%" "%WR_ARG_28%"
 
 :end_smb
@@ -403,6 +401,7 @@ call :log "[*] Disabling Guest account..."
 set "RC=%errorlevel%"
 set "WR_ARG_35=Guest account disabled (or already disabled)"
 set "WR_ARG_36=Failed to disable the Guest account (not supported on domain controllers)"
+rem LINT:IGNORE E006
 call :report %RC% "%WR_ARG_35%" "%WR_ARG_36%"
 
 :end_guest
@@ -436,6 +435,7 @@ set "RC=%errorlevel%"
 set "WR_ARG_39=NetBIOS over TCP/IP disabled on all interfaces (adapters added later keep their DHCP"
 set "WR_ARG_39=%WR_ARG_39% default)"
 set "WR_ARG_40=Failed to disable NetBIOS on one or more adapters (see log)"
+rem LINT:IGNORE E006
 call :report %RC% "%WR_ARG_39%" "%WR_ARG_40%"
 
 :end_netbios
@@ -450,7 +450,6 @@ if defined SKIP_SERVICES (
 call :log "[*] Disabling unnecessary services..."
 "%PS_EXE%" -NoLogo -NoProfile -NonInteractive -Command "$ErrorActionPreference = 'Stop'; try { $s = Get-CimInstance -ClassName Win32_Service -Filter 'Name=''RemoteRegistry'''; if (-not $s) { throw 'RemoteRegistry state unavailable' }; if ($s.StartMode -ne 'Disabled') { Set-Service -Name RemoteRegistry -StartupType Disabled }; if ($s.State -ne 'Stopped') { Stop-Service -Name RemoteRegistry }; $s = Get-CimInstance -ClassName Win32_Service -Filter 'Name=''RemoteRegistry'''; if ($s.StartMode -ne 'Disabled' -or $s.State -ne 'Stopped') { throw 'RemoteRegistry is not disabled and stopped' }; exit 0 } catch { Write-Output $_.Exception.Message; exit 1 }" >>"%LOGFILE%" 2>&1
 rem The report subroutine takes three arguments; spaces are inside message strings.
-rem LINT:IGNORE S014
 call :report %errorlevel% "RemoteRegistry is disabled and stopped" "Could not disable and stop RemoteRegistry"
 
 :end_services
@@ -482,7 +481,7 @@ rem   %1 = message. It must not contain metacharacters or literal percent signs.
 rem   Returns 0.
 :log
 rem Capture literal exclamation marks before enabling expansion in a nested scope.
-rem LINT:IGNORE P024,P026
+rem LINT:IGNORE P024
 setlocal DisableDelayedExpansion
 set "MESSAGE=%~1"
 setlocal EnableDelayedExpansion
@@ -529,7 +528,7 @@ if "%errorlevel%"=="3" (
 )
 rem The quoted diagnostic is a single argument to report.
 if errorlevel 1 (
-    call :report 1 "" "Could not back up %~2; registry value left unchanged" &rem LINT:IGNORE-LINE S014
+    call :report 1 "" "Could not back up %~2; registry value left unchanged"
     exit /b 0
 )
 reg add "%~1" /v "%~2" /t "%~3" /d "%~4" /f >>"%LOGFILE%" 2>&1

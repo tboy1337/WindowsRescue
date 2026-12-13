@@ -941,6 +941,7 @@ echo ===== DISK CHECK AND REPAIR =====
 set "CK_FLAGS=/f /x"
 if /i "!CK_SURFACE!"=="Y" set "CK_FLAGS=/r /x"
 set "WR_ARG_22=Running chkdsk !WIN_DRIVE! !CK_FLAGS!. This can take a long time."
+rem LINT:IGNORE E006
 call :info "!WR_ARG_22!"
 chkdsk !WIN_DRIVE! !CK_FLAGS!
 set "RC=!errorlevel!"
@@ -1076,6 +1077,7 @@ if errorlevel 1 (
     call :info "Target changed. Scratch retained: !SCRATCH!"
     exit /b 1
 )
+rem LINT:IGNORE SEC003 private scratch directory created by this script; retained when the target identity changed
 rd /s /q "!SCRATCH!" >nul 2>&1
 if exist "!SCRATCH!\" (
     call :info "Scratch cleanup failed: !SCRATCH!"

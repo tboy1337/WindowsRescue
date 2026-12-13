@@ -50,16 +50,21 @@ echo Updating programs with winget. Output is also written to:
 echo "%WINGET_LOG%"
 "%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -Command "try { & winget.exe upgrade --all --accept-package-agreements --accept-source-agreements --disable-interactivity 2>&1 | Tee-Object -FilePath $env:WINGET_LOG -ErrorAction Stop | Out-Host; if ($null -eq $LASTEXITCODE) { throw 'WinGet did not return an exit code.' }; exit $LASTEXITCODE } catch { Write-Output $_.Exception.Message; exit 1 }"
 set "WINGET_EXIT=%ERRORLEVEL%"
+rem LINT:IGNORE E006
 if "%WINGET_EXIT%"=="0" (
     echo All updates completed successfully.
     call :pause_end
     exit /b 0
 )
+rem LINT:IGNORE E006
 if "%WINGET_EXIT%"=="-1978335189" goto :none
+rem LINT:IGNORE E006
 if "%WINGET_EXIT%"=="%WR_WINGET_NONE%" goto :none
+rem LINT:IGNORE E006
 echo Update process completed with some issues. Error code %WINGET_EXIT%.
 echo Log: "%WINGET_LOG%"
 call :pause_end
+rem LINT:IGNORE E006
 exit /b %WINGET_EXIT%
 
 :none

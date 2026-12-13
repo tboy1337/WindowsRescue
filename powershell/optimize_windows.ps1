@@ -2,11 +2,11 @@ Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
 $script:CommandOptions = $args -join ' '
 $script:Launcher = $PSCommandPath
-if (-not $script:Launcher) { $script:Launcher = $env:OPTWIN_SELF }  # &rem LINT:IGNORE-LINE E042
+if (-not $script:Launcher) { $script:Launcher = $env:OPTWIN_SELF }
 
 # ----------------------------------------------------------------------------
 # Constants and script state
-# ----------------------------------------------------------------------------  # &rem LINT:IGNORE-LINE P002
+# ----------------------------------------------------------------------------
 $script:Version = '2.0.0'
 $script:AppDir = Join-Path -Path ([Environment]::GetFolderPath('CommonApplicationData')) -ChildPath 'WindowsPerformanceTweaks'
 $script:BaselineFile = Join-Path -Path $script:AppDir -ChildPath 'baseline.json'
@@ -34,15 +34,15 @@ $script:SecureState = $false
 $script:ExitCode = 1
 $script:Opt = $null
 
-# ----------------------------------------------------------------------------  # &rem LINT:IGNORE-LINE P002
+# ----------------------------------------------------------------------------
 # Logging and result tracking
-# ----------------------------------------------------------------------------  # &rem LINT:IGNORE-LINE P002
+# ----------------------------------------------------------------------------
 function Write-Log {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)][ValidateSet('INFO', 'OK', 'SKIP', 'WARN', 'ERROR', 'DRY')][string]$Level,
         [Parameter(Mandatory)][string]$Message
-    )  # &rem LINT:IGNORE-LINE E001
+    )
     $stamp = Get-Date -Format 'yyyy-MM-dd HH:mm:ss'
     $color = switch ($Level) {
         'OK' { 'Green' }
@@ -71,7 +71,7 @@ function Add-Result {
         [Parameter(Mandatory)][string]$Description,
         [Parameter(Mandatory)][ValidateSet('Applied', 'Skipped', 'Failed', 'DryRun', 'Restored')][string]$Status,
         [string]$Detail = ''
-    )  # &rem LINT:IGNORE-LINE E001
+    )
     $script:Results.Add([pscustomobject]@{ Id = $Id; Description = $Description; Status = $Status; Detail = $Detail })
     $level = switch ($Status) {
         'Applied' { 'OK' }
@@ -84,9 +84,9 @@ function Add-Result {
     Write-Log -Level $level -Message ('{0}: {1}' -f $Status.ToUpperInvariant(), $text)
 }
 
-# ----------------------------------------------------------------------------  # &rem LINT:IGNORE-LINE P002
+# ----------------------------------------------------------------------------
 # Option parsing
-# ----------------------------------------------------------------------------  # &rem LINT:IGNORE-LINE P002
+# ----------------------------------------------------------------------------
 function ConvertFrom-ArgumentString {
     [CmdletBinding()]
     param([AllowEmptyString()][AllowNull()][string]$Text)
@@ -94,9 +94,9 @@ function ConvertFrom-ArgumentString {
         Undo = $false; DryRun = $false; NoRestorePoint = $false; NoPause = $false; NoElevate = $false
         Help = $false; Mouse = $false; Tdr = $false; SysMain = $false; Cpu = $false; Unknown = @()
     }
-    if ([string]::IsNullOrWhiteSpace($Text)) { return $opt }  # &rem LINT:IGNORE-LINE E001,E042
-    foreach ($token in ($Text -split '\s+')) {  # &rem LINT:IGNORE-LINE E001
-        if ([string]::IsNullOrEmpty($token)) { continue }  # &rem LINT:IGNORE-LINE E001,E042
+    if ([string]::IsNullOrWhiteSpace($Text)) { return $opt }
+    foreach ($token in ($Text -split '\s+')) {
+        if ([string]::IsNullOrEmpty($token)) { continue }
         switch ($token.TrimStart([char[]]'/-').ToLowerInvariant()) {
             'undo' { $opt['Undo'] = $true }
             'dryrun' { $opt['DryRun'] = $true }
@@ -134,13 +134,13 @@ function Show-Usage {
         '  /tdr              Also raise the GPU timeout (TDR) delays.',
         '  /all              Same as /mouse /cpu /sysmain /tdr.',
         '  /help             Show this help.'
-    )  # &rem LINT:IGNORE-LINE E001
+    )
     foreach ($line in $lines) { Write-Host $line }
 }
 
-# ----------------------------------------------------------------------------  # &rem LINT:IGNORE-LINE P002
+# ----------------------------------------------------------------------------
 # Environment helpers
-# ----------------------------------------------------------------------------  # &rem LINT:IGNORE-LINE P002
+# ----------------------------------------------------------------------------
 
 function Set-AdminOnlyDirectory {
     [CmdletBinding()]
@@ -151,7 +151,7 @@ function Set-AdminOnlyDirectory {
     $none = [System.Security.AccessControl.PropagationFlags]::None
     $allow = [System.Security.AccessControl.AccessControlType]::Allow
     $rights = [System.Security.AccessControl.FileSystemRights]::FullControl
-    foreach ($sid in @('S-1-5-18', 'S-1-5-32-544')) {  # &rem LINT:IGNORE-LINE E001
+    foreach ($sid in @('S-1-5-18', 'S-1-5-32-544')) {
         $id = New-Object System.Security.Principal.SecurityIdentifier $sid
         $rule = New-Object System.Security.AccessControl.FileSystemAccessRule($id, $rights, $inherit, $none, $allow)
         $acl.AddAccessRule($rule)
@@ -160,7 +160,7 @@ function Set-AdminOnlyDirectory {
     # Prior releases left the creating administrator as owner and CreateDirectory
     # does not revise an existing directory. Prove the path is not redirected and
     # has no unexpected Allow grants before resealing, then trust the sealed ACL.
-    if (Test-Path -LiteralPath $Path) {  # &rem LINT:IGNORE-LINE E001,E042
+    if (Test-Path -LiteralPath $Path) {
         Assert-ResealableStatePath -Path $Path
         Set-Acl -LiteralPath $Path -AclObject $acl
     } else {
@@ -176,7 +176,7 @@ function Repair-PrivateStateFile {
     $acl.SetAccessRuleProtection($true, $false)
     $allow = [System.Security.AccessControl.AccessControlType]::Allow
     $rights = [System.Security.AccessControl.FileSystemRights]::FullControl
-    foreach ($sid in @('S-1-5-18', 'S-1-5-32-544')) {  # &rem LINT:IGNORE-LINE E001
+    foreach ($sid in @('S-1-5-18', 'S-1-5-32-544')) {
         $id = New-Object System.Security.Principal.SecurityIdentifier $sid
         $rule = New-Object System.Security.AccessControl.FileSystemAccessRule($id, $rights, $allow)
         $acl.AddAccessRule($rule)
@@ -194,7 +194,7 @@ function Assert-ResealableStatePath {
     # Allow SYSTEM, Administrators, and the elevating administrator (prior-release owner).
     $trusted = @('S-1-5-18', 'S-1-5-32-544', [Security.Principal.WindowsIdentity]::GetCurrent().User.Value)
     $acl = Get-Acl -LiteralPath $Path
-    foreach ($rule in $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {  # &rem LINT:IGNORE-LINE E001
+    foreach ($rule in $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
         if ($rule.AccessControlType -eq 'Allow' -and $trusted -notcontains $rule.IdentityReference.Value) {
             throw "Unexpected access grant on $Path; existing data was not used or overwritten."
         }
@@ -210,7 +210,7 @@ function Assert-PrivateStatePath {
     if ($trusted -notcontains $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value) {
         throw "Untrusted owner of $Path; inspect its contents and permissions before retrying."
     }
-    foreach ($rule in $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {  # &rem LINT:IGNORE-LINE E001
+    foreach ($rule in $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
         if ($rule.AccessControlType -eq 'Allow' -and $trusted -notcontains $rule.IdentityReference.Value) {
             throw "Unexpected access grant on $Path; existing data was not used or overwritten."
         }
@@ -230,7 +230,7 @@ function Invoke-Native {
     param(
         [Parameter(Mandatory)][string]$FilePath,
         [Parameter(Mandatory)][string[]]$Arguments
-    )  # &rem LINT:IGNORE-LINE E001
+    )
     $previous = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
     try {
@@ -256,10 +256,10 @@ function Test-PortableComputer {
         Write-Log -Level WARN -Message ('Could not read the chassis type: {0}' -f $_.Exception.Message)
     }
     foreach ($type in $types) {
-        if ($portableTypes -contains [int]$type) { return $true }  # &rem LINT:IGNORE-LINE E042
+        if ($portableTypes -contains [int]$type) { return $true }
     }
     foreach ($type in $types) {
-        if ($desktopTypes -contains [int]$type) { return $false }  # &rem LINT:IGNORE-LINE E042
+        if ($desktopTypes -contains [int]$type) { return $false }
     }
     try { return (@(Get-CimInstance -ClassName Win32_Battery -ErrorAction Stop).Count -gt 0) }
     catch {
@@ -291,7 +291,7 @@ function Get-TargetUserSid {
     $current = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
     try {
         $userName = (Get-CimInstance -ClassName Win32_ComputerSystem -ErrorAction Stop).UserName
-        if (-not [string]::IsNullOrEmpty($userName)) {  # &rem LINT:IGNORE-LINE E001,E042
+        if (-not [string]::IsNullOrEmpty($userName)) {
             $account = New-Object -TypeName Security.Principal.NTAccount -ArgumentList $userName
             $sid = $account.Translate([Security.Principal.SecurityIdentifier]).Value
             $base = Open-RegistryBase -Hive 'Users'
@@ -315,7 +315,7 @@ function Get-TargetUserSid {
 
 # ----------------------------------------------------------------------------
 # Registry primitives (always the 64-bit view, independent of host bitness)
-# ----------------------------------------------------------------------------  # &rem LINT:IGNORE-LINE P002
+# ----------------------------------------------------------------------------
 function Open-RegistryBase {
     [CmdletBinding()]
     param([Parameter(Mandatory)][ValidateSet('LocalMachine', 'Users')][string]$Hive)
@@ -349,7 +349,7 @@ function Get-RegistryValueState {
             return [pscustomobject]@{ KeyExists = $false; Existed = $false; Kind = ''; Value = $null }
         }
         try {
-            if (@($key.GetValueNames()) -notcontains $Name) {  # &rem LINT:IGNORE-LINE E001
+            if (@($key.GetValueNames()) -notcontains $Name) {
                 return [pscustomobject]@{ KeyExists = $true; Existed = $false; Kind = ''; Value = $null }
             }
             $kind = $key.GetValueKind($Name)
@@ -373,7 +373,7 @@ function Set-RegistryValueRaw {
         [string]$Name,
         [Microsoft.Win32.RegistryValueKind]$Kind,
         $Value
-    )  # &rem LINT:IGNORE-LINE E001
+    )
     Assert-HiveRoot -Hive $Hive -SubKey $SubKey
     $base = Open-RegistryBase -Hive $Hive
     try {
@@ -423,7 +423,7 @@ function ConvertTo-DWordInt32 {
 
 # ----------------------------------------------------------------------------
 # Baseline (original values) used by /undo
-# ----------------------------------------------------------------------------  # &rem LINT:IGNORE-LINE P002
+# ----------------------------------------------------------------------------
 function Assert-BaselineEntry {
     param([Parameter(Mandatory)]$Entry)
     switch ($Entry.Type) {
@@ -443,7 +443,7 @@ function Assert-BaselineEntry {
             $key = 'Service|' + $Entry.Name
         }
         'Power' {
-            foreach ($id in @($Entry.Scheme,$Entry.SubGroup,$Entry.Setting)) { [void][guid]::Parse($id) }  # &rem LINT:IGNORE-LINE E001
+            foreach ($id in @($Entry.Scheme,$Entry.SubGroup,$Entry.Setting)) { [void][guid]::Parse($id) }
             if ($Entry.Mode -notin @('AC','DC') -or $null -eq $Entry.Value) { throw 'Invalid power baseline entry.' }
             [void][int]$Entry.Value
             $key = 'Power|{0}|{1}|{2}|{3}' -f $Entry.Scheme,$Entry.SubGroup,$Entry.Setting,$Entry.Mode
@@ -488,19 +488,19 @@ function Import-Baseline {
     [CmdletBinding()]
     param()
     $script:Baseline = New-Object -TypeName 'System.Collections.Generic.List[object]'
-    if (-not (Test-Path -LiteralPath $script:BaselineFile)) { return }  # &rem LINT:IGNORE-LINE E001,E042
+    if (-not (Test-Path -LiteralPath $script:BaselineFile)) { return }
     try {
         $document = [IO.File]::ReadAllText($script:BaselineFile) | ConvertFrom-Json
         if ($document.Items -isnot [array]) { throw 'Invalid baseline item list.' }
         switch ($document.Version) {
-            1 { if (-not (Test-LegacyBaselineComputer $document)) { throw 'Cannot verify the original computer name for this version 1 baseline.' } }  # &rem LINT:IGNORE-LINE E001
-            2 { if ([guid]$document.MachineId -ne (Get-BaselineMachineId)) { throw 'Baseline belongs to a different Windows installation.' } }  # &rem LINT:IGNORE-LINE E001
+            1 { if (-not (Test-LegacyBaselineComputer $document)) { throw 'Cannot verify the original computer name for this version 1 baseline.' } }
+            2 { if ([guid]$document.MachineId -ne (Get-BaselineMachineId)) { throw 'Baseline belongs to a different Windows installation.' } }
             default { throw 'Unsupported baseline version.' }
         }
         $seen = @{}
-        foreach ($item in @($document.Items)) {  # &rem LINT:IGNORE-LINE E001
+        foreach ($item in @($document.Items)) {
             Assert-BaselineEntry $item
-            if ($seen.ContainsKey($item.Key)) { throw "Duplicate baseline key: $($item.Key)" }  # &rem LINT:IGNORE-LINE E001
+            if ($seen.ContainsKey($item.Key)) { throw "Duplicate baseline key: $($item.Key)" }
             $seen[$item.Key] = $true
             $script:Baseline.Add($item)
         }
@@ -527,13 +527,13 @@ function Save-Baseline {
     $temporary = $script:BaselineFile + '.' + [guid]::NewGuid().ToString('N') + '.tmp'
     try {
         [IO.File]::WriteAllText($temporary, $json, [Text.UTF8Encoding]::new($false))
-        if ($script:SecureState) {  # &rem LINT:IGNORE-LINE E042
+        if ($script:SecureState) {
             $acl = Get-Acl -LiteralPath $temporary
             $acl.SetOwner([Security.Principal.SecurityIdentifier]'S-1-5-32-544')
             Set-Acl -LiteralPath $temporary -AclObject $acl
             Assert-PrivateStatePath -Path $temporary
         }
-        if ([IO.File]::Exists($script:BaselineFile)) {  # &rem LINT:IGNORE-LINE E001,E042
+        if ([IO.File]::Exists($script:BaselineFile)) {
             [IO.File]::Replace($temporary, $script:BaselineFile, [System.Management.Automation.Language.NullString]::Value)
         } else { [IO.File]::Move($temporary, $script:BaselineFile) }
     } finally { [IO.File]::Delete($temporary) }
@@ -544,7 +544,7 @@ function Add-Baseline {
     param([Parameter(Mandatory)][hashtable]$Entry)
     foreach ($existing in $script:Baseline) {
         if ($existing.Key -eq $Entry['Key']) { return }
-        if ($Entry['Type'] -eq 'Nic' -and $existing.Key -eq ('Nic|{0}' -f $Entry['Name'])) {  # &rem LINT:IGNORE-LINE E001
+        if ($Entry['Type'] -eq 'Nic' -and $existing.Key -eq ('Nic|{0}' -f $Entry['Name'])) {
             throw 'Cannot identify the adapter in the pending name-only backup; resolve it before changing this adapter.'
         }
     }
@@ -555,7 +555,7 @@ function Add-Baseline {
 
 # ----------------------------------------------------------------------------
 # Tweak primitives
-# ----------------------------------------------------------------------------  # &rem LINT:IGNORE-LINE P002
+# ----------------------------------------------------------------------------
 function Set-TweakRegistry {
     [CmdletBinding()]
     param(  # &rem LINT:IGNORE-LINE S008
@@ -567,11 +567,11 @@ function Set-TweakRegistry {
         [Parameter(Mandatory)][Microsoft.Win32.RegistryValueKind]$Kind,
         [Parameter(Mandatory)]$Value,
         [switch]$RequireKey
-    )  # &rem LINT:IGNORE-LINE E001
+    )
     try {
         $desired = if ($Kind -eq [Microsoft.Win32.RegistryValueKind]::DWord) { ConvertTo-DWordInt32 -Value $Value } else { [string]$Value }
         $current = Get-RegistryValueState -Hive $Hive -SubKey $SubKey -Name $Name
-        if ($current.Existed -and ($null -eq $current.Value -or $current.Kind -eq 'Unknown')) { throw 'Original registry value cannot be backed up.' }  # &rem LINT:IGNORE-LINE E001
+        if ($current.Existed -and ($null -eq $current.Value -or $current.Kind -eq 'Unknown')) { throw 'Original registry value cannot be backed up.' }
         if ($RequireKey -and -not $current.KeyExists) {
             Add-Result -Id $Id -Description $Description -Status Skipped -Detail 'registry key is not present on this system'
             return
@@ -580,12 +580,12 @@ function Set-TweakRegistry {
             Add-Result -Id $Id -Description $Description -Status Skipped -Detail 'already set'
             return
         }
-        if ($script:Opt['DryRun']) {  # &rem LINT:IGNORE-LINE E042
+        if ($script:Opt['DryRun']) {
             Add-Result -Id $Id -Description $Description -Status DryRun -Detail ('would set {0} to {1}' -f $Name, $desired)
             return
         }
         Add-Baseline -Entry @{
-            Key = ('Reg|{0}|{1}|{2}' -f $Hive, $SubKey, $Name); Type = 'Registry'; Hive = $Hive; SubKey = $SubKey  # &rem LINT:IGNORE-LINE E005
+            Key = ('Reg|{0}|{1}|{2}' -f $Hive, $SubKey, $Name); Type = 'Registry'; Hive = $Hive; SubKey = $SubKey
             Name = $Name; Existed = [bool]$current.Existed; Kind = [string]$current.Kind; Value = $current.Value
         }
         Set-RegistryValueRaw -Hive $Hive -SubKey $SubKey -Name $Name -Kind $Kind -Value $desired
@@ -634,7 +634,7 @@ function Set-PowerValue {
         [string]$Setting,
         [Parameter(Mandatory)][ValidateSet('AC', 'DC')][string]$Mode,
         [int]$Value
-    )  # &rem LINT:IGNORE-LINE E001
+    )
     $verb = if ($Mode -eq 'AC') { '/setacvalueindex' } else { '/setdcvalueindex' }
     $result = Invoke-Native -FilePath $script:PowerCfg -Arguments @($verb, $Scheme, $SubGroup, $Setting, [string]$Value)
     if ($result.ExitCode -ne 0) {
@@ -651,7 +651,7 @@ function Set-TweakPower {
         [Parameter(Mandatory)][string]$Setting,
         [Parameter(Mandatory)][string[]]$Modes,
         [Parameter(Mandatory)][int]$Value
-    )  # &rem LINT:IGNORE-LINE E001
+    )
     try {
         $scheme = Get-ActiveSchemeGuid
         $current = Get-PowerSettingIndex -Scheme $scheme -SubGroup $SubGroup -Setting $Setting
@@ -667,12 +667,12 @@ function Set-TweakPower {
                 Add-Result -Id $resultId -Description $label -Status Skipped -Detail 'already set'
                 continue
             }
-            if ($script:Opt['DryRun']) {  # &rem LINT:IGNORE-LINE E042
+            if ($script:Opt['DryRun']) {
                 Add-Result -Id $resultId -Description $label -Status DryRun -Detail ('would change {0} to {1}' -f $currentValue, $Value)
                 continue
             }
             Add-Baseline -Entry @{
-                Key = ('Power|{0}|{1}|{2}|{3}' -f $scheme, $SubGroup, $Setting, $mode); Type = 'Power'; Scheme = $scheme  # &rem LINT:IGNORE-LINE E005
+                Key = ('Power|{0}|{1}|{2}|{3}' -f $scheme, $SubGroup, $Setting, $mode); Type = 'Power'; Scheme = $scheme
                 SubGroup = $SubGroup; Setting = $Setting; Mode = $mode; Value = $currentValue
             }
             Set-PowerValue -Scheme $scheme -SubGroup $SubGroup -Setting $Setting -Mode $mode -Value $Value
@@ -694,7 +694,7 @@ function Invoke-PowerApply {
     param()
     if ($script:PowerSchemesToApply.Count -eq 0) { return }
     $active = Get-ActiveSchemeGuid
-    foreach ($scheme in @($script:PowerSchemesToApply.Keys)) {  # &rem LINT:IGNORE-LINE E001
+    foreach ($scheme in @($script:PowerSchemesToApply.Keys)) {
         if ($scheme -ne $active) {
             Write-Log -Level INFO -Message ('Power scheme {0} is not active; its values apply when it is selected.' -f $scheme)
             continue
@@ -715,7 +715,7 @@ function Set-ServiceStartMode {
     param(
         [Parameter(Mandatory)][string]$Name,
         [Parameter(Mandatory)][ValidateSet('auto', 'delayed-auto', 'demand', 'disabled')][string]$Mode
-    )  # &rem LINT:IGNORE-LINE E001
+    )
     $sc = Join-Path -Path $env:SystemRoot -ChildPath 'System32\sc.exe'
     $result = Invoke-Native -FilePath $sc -Arguments @('config', $Name, 'start=', $Mode)
     if ($result.ExitCode -ne 0) {
@@ -725,7 +725,7 @@ function Set-ServiceStartMode {
 
 # ----------------------------------------------------------------------------
 # System restore point
-# ----------------------------------------------------------------------------  # &rem LINT:IGNORE-LINE P002
+# ----------------------------------------------------------------------------
 function Get-LatestRestoreSequence {
     [CmdletBinding()]
     param()
@@ -737,7 +737,7 @@ function Get-LatestRestoreSequence {
 function New-TweakRestorePoint {
     [CmdletBinding()]
     param()
-    if ($null -eq (Get-Command -Name Checkpoint-Computer -ErrorAction SilentlyContinue)) {  # &rem LINT:IGNORE-LINE E001
+    if ($null -eq (Get-Command -Name Checkpoint-Computer -ErrorAction SilentlyContinue)) {
         throw 'Checkpoint-Computer is not available on this system.'
     }
     $before = Get-LatestRestoreSequence
@@ -751,9 +751,9 @@ function New-TweakRestorePoint {
     return $after
 }
 
-# ----------------------------------------------------------------------------  # &rem LINT:IGNORE-LINE P002
+# ----------------------------------------------------------------------------
 # Tweak steps
-# ----------------------------------------------------------------------------  # &rem LINT:IGNORE-LINE P002
+# ----------------------------------------------------------------------------
 function Invoke-StepGpuScheduling {
     [CmdletBinding()]
     param()
@@ -784,11 +784,11 @@ function Invoke-StepNicPower {
     [CmdletBinding()]
     param()
     $description = 'Network adapter power saving off'
-    if ($script:IsPortable) {  # &rem LINT:IGNORE-LINE E042
+    if ($script:IsPortable) {
         Add-Result -Id 'nic-power' -Description $description -Status Skipped -Detail 'portable computer detected; adapter power saving is kept to protect battery life'
         return
     }
-    if ($script:Opt['DryRun'] -and -not (Test-Elevated)) {  # &rem LINT:IGNORE-LINE E001,E042
+    if ($script:Opt['DryRun'] -and -not (Test-Elevated)) {
         Add-Result -Id 'nic-power' -Description $description -Status Skipped -Detail 'power-management inspection requires an elevated dry run'
         return
     }
@@ -813,7 +813,7 @@ function Invoke-StepNicPower {
                 Add-Result -Id $id -Description $label -Status Skipped -Detail ('setting is {0}' -f $state)
                 continue
             }
-            if ($script:Opt['DryRun']) {  # &rem LINT:IGNORE-LINE E042
+            if ($script:Opt['DryRun']) {
                 Add-Result -Id $id -Description $label -Status DryRun -Detail 'would disable AllowComputerToTurnOffDevice'
                 continue
             }
@@ -858,7 +858,7 @@ function Invoke-StepUsbSuspend {
     [CmdletBinding()]
     param()
     $modes = @('AC')
-    if ($script:IsPortable) {  # &rem LINT:IGNORE-LINE E042
+    if ($script:IsPortable) {
         Write-Log -Level INFO -Message 'Portable computer: USB selective suspend stays enabled on battery.'
     }
     else {
@@ -909,11 +909,11 @@ function Invoke-StepSysMain {
         Add-Result -Id $id -Description $description -Status Skipped -Detail 'already disabled'
         return
     }
-    if ($script:Opt['DryRun']) {  # &rem LINT:IGNORE-LINE E042
+    if ($script:Opt['DryRun']) {
         Add-Result -Id $id -Description $description -Status DryRun -Detail ('would disable the service (start mode is {0})' -f $service.StartMode)
         return
     }
-    if ($service.StartMode -eq 'Disabled' -and -not ($script:Baseline | Where-Object Key -eq 'Service|SysMain')) {  # &rem LINT:IGNORE-LINE E001
+    if ($service.StartMode -eq 'Disabled' -and -not ($script:Baseline | Where-Object Key -eq 'Service|SysMain')) {
         throw 'SysMain is already disabled but not stopped; no original service baseline exists for a reversible stop.'
     }
     $delayed = $false
@@ -948,7 +948,7 @@ function Invoke-StepTdr {
 
 # ----------------------------------------------------------------------------
 # Undo
-# ----------------------------------------------------------------------------  # &rem LINT:IGNORE-LINE P002
+# ----------------------------------------------------------------------------
 function Restore-RegistryEntry {
     [CmdletBinding()]
     param([Parameter(Mandatory)]$Entry)
@@ -1005,17 +1005,17 @@ function Restore-ServiceEntry {
 function Restore-NicEntry {
     [CmdletBinding()]
     param([Parameter(Mandatory)]$Entry)
-    if (-not $Entry.PSObject.Properties['InterfaceGuid'] -or [string]::IsNullOrWhiteSpace([string]$Entry.InterfaceGuid)) {  # &rem LINT:IGNORE-LINE E001
+    if (-not $Entry.PSObject.Properties['InterfaceGuid'] -or [string]::IsNullOrWhiteSpace([string]$Entry.InterfaceGuid)) {
         throw 'Baseline NIC entry lacks InterfaceGuid; refusing a name-only restore.'
     }
-    $adapters = @(Get-NetAdapter -IncludeHidden -ErrorAction Stop | Where-Object { [guid]$_.InterfaceGuid -eq [guid]$Entry.InterfaceGuid })  # &rem LINT:IGNORE-LINE E001
-    if ($adapters.Count -ne 1) { throw "Original adapter unavailable: $($Entry.InterfaceGuid)" }  # &rem LINT:IGNORE-LINE E001
+    $adapters = @(Get-NetAdapter -IncludeHidden -ErrorAction Stop | Where-Object { [guid]$_.InterfaceGuid -eq [guid]$Entry.InterfaceGuid })
+    if ($adapters.Count -ne 1) { throw "Original adapter unavailable: $($Entry.InterfaceGuid)" }
     $name = [WildcardPattern]::Escape($adapters[0].Name)
     $power = Get-NetAdapterPowerManagement -Name $name -IncludeHidden -ErrorAction Stop
     if ([string]$power.AllowComputerToTurnOffDevice -eq [string]$Entry.Value) { return }
     $power.AllowComputerToTurnOffDevice = [string]$Entry.Value
     $power | Set-NetAdapterPowerManagement -ErrorAction Stop
-    if ([string](Get-NetAdapterPowerManagement -Name $name -IncludeHidden -ErrorAction Stop).AllowComputerToTurnOffDevice -ne [string]$Entry.Value) {  # &rem LINT:IGNORE-LINE E001
+    if ([string](Get-NetAdapterPowerManagement -Name $name -IncludeHidden -ErrorAction Stop).AllowComputerToTurnOffDevice -ne [string]$Entry.Value) {
         throw 'Network adapter setting differs after restore.'
     }
 }
@@ -1032,7 +1032,7 @@ function Invoke-Undo {
     foreach ($entry in $entries) {
         $id = [string]$entry.Key
         try {
-            if ($script:Opt['DryRun']) {  # &rem LINT:IGNORE-LINE E042
+            if ($script:Opt['DryRun']) {
                 Add-Result -Id $id -Description ('Restore {0}' -f $entry.Type) -Status DryRun -Detail 'would restore the recorded value'
                 continue
             }
@@ -1049,7 +1049,7 @@ function Invoke-Undo {
             Add-Result -Id $id -Description ('Restore {0}' -f $entry.Type) -Status Failed -Detail $_.Exception.Message
         }
     }
-    if (-not $script:Opt['DryRun']) {  # &rem LINT:IGNORE-LINE E042
+    if (-not $script:Opt['DryRun']) {
         try { Invoke-PowerApply }
         catch { Add-Result -Id 'power-apply' -Description 'Re-activate the power scheme' -Status Failed -Detail $_.Exception.Message }
         $failed = @($script:Results | Where-Object { $_.Status -eq 'Failed' })
@@ -1077,7 +1077,7 @@ function Invoke-Undo {
 
 # ----------------------------------------------------------------------------
 # Main flow
-# ----------------------------------------------------------------------------  # &rem LINT:IGNORE-LINE P002
+# ----------------------------------------------------------------------------
 function Enter-SingleInstance {
     [CmdletBinding()]
     param()
@@ -1094,7 +1094,7 @@ function Enter-SingleInstance {
 function Wait-ForKey {
     [CmdletBinding()]
     param()
-    if ($script:SkipPause) { return }  # &rem LINT:IGNORE-LINE E042
+    if ($script:SkipPause) { return }
     if ($null -ne $script:Opt -and $script:Opt['NoPause']) { return }
     try {
         if ([Console]::IsInputRedirected) { return }  # &rem LINT:IGNORE-LINE E042
@@ -1114,7 +1114,7 @@ function Show-Summary {
     $failed = @($script:Results | Where-Object { $_.Status -eq 'Failed' }).Count
     $dry = @($script:Results | Where-Object { $_.Status -eq 'DryRun' }).Count
     Write-Log -Level INFO -Message ('Summary: {0} applied, {1} skipped, {2} failed, {3} dry-run.' -f $applied, $skipped, $failed, $dry)
-    foreach ($item in @($script:Results | Where-Object { $_.Status -eq 'Failed' })) {  # &rem LINT:IGNORE-LINE E001
+    foreach ($item in @($script:Results | Where-Object { $_.Status -eq 'Failed' })) {
         Write-Log -Level ERROR -Message ('Failed: {0} - {1}' -f $item.Description, $item.Detail)
     }
     if ($failed -gt 0) {
@@ -1172,8 +1172,8 @@ function Invoke-Main {
         return
     }
 
-    if (-not $opt['DryRun'] -and -not (Test-Elevated)) {  # &rem LINT:IGNORE-LINE E001,E042
-        if ($opt['NoElevate']) {  # &rem LINT:IGNORE-LINE E042
+    if (-not $opt['DryRun'] -and -not (Test-Elevated)) {
+        if ($opt['NoElevate']) {
             Write-Log -Level ERROR -Message 'Administrator rights are required. Run this script as administrator.'
             $script:ExitCode = 4
             return
@@ -1181,10 +1181,10 @@ function Invoke-Main {
         Write-Log -Level INFO -Message 'Administrator rights are required. Requesting elevation (UAC prompt)...'
         try {
             $startArgs = @{ FilePath = $script:Launcher; Verb = 'RunAs' }
-            if ($script:Launcher -like '*.ps1') {  # &rem LINT:IGNORE-LINE E042
+            if ($script:Launcher -like '*.ps1') {
                 # Always relaunch with Windows PowerShell 5.1; $PSHOME under pwsh is not powershell.exe.
                 $windowsPowerShell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
-                if (-not (Test-Path -LiteralPath $windowsPowerShell)) { throw "Windows PowerShell is unavailable: $windowsPowerShell" }  # &rem LINT:IGNORE-LINE E001,E042
+                if (-not (Test-Path -LiteralPath $windowsPowerShell)) { throw "Windows PowerShell is unavailable: $windowsPowerShell" }
                 $startArgs.FilePath = $windowsPowerShell
                 $startArgs.ArgumentList = '-NoProfile -File "{0}" {1}' -f $script:Launcher, $script:CommandOptions
             } elseif ($script:CommandOptions) { $startArgs.ArgumentList = $script:CommandOptions }
@@ -1199,23 +1199,23 @@ function Invoke-Main {
         return
     }
 
-    if (-not $opt['DryRun'] -and -not (Enter-SingleInstance)) {  # &rem LINT:IGNORE-LINE E001,E042
+    if (-not $opt['DryRun'] -and -not (Enter-SingleInstance)) {
         Write-Log -Level ERROR -Message 'Another instance of this script is already running.'
         $script:ExitCode = 3
         return
     }
 
     try {
-        if (-not $opt['DryRun']) {  # &rem LINT:IGNORE-LINE E042
+        if (-not $opt['DryRun']) {
             Set-AdminOnlyDirectory -Path $script:AppDir
             $logs = Join-Path $script:AppDir 'logs'
             Set-AdminOnlyDirectory -Path $logs
             $script:SecureState = $true
             $script:LogFile = Join-Path $logs ('optimize_{0}_{1}.log' -f (Get-Date -Format 'yyyyMMdd_HHmmss'), [guid]::NewGuid())
-            if (Test-Path -LiteralPath $script:BaselineFile) {  # &rem LINT:IGNORE-LINE E001,E042
+            if (Test-Path -LiteralPath $script:BaselineFile) {
                 Repair-PrivateStateFile -Path $script:BaselineFile
             }
-        } elseif ($opt['Undo'] -and (Test-Path -LiteralPath $script:BaselineFile)) {  # &rem LINT:IGNORE-LINE E001,E042
+        } elseif ($opt['Undo'] -and (Test-Path -LiteralPath $script:BaselineFile)) {
             Assert-PrivateStatePath $script:AppDir
             Assert-PrivateStatePath $script:BaselineFile
         }
@@ -1236,16 +1236,16 @@ function Invoke-Main {
     Write-Log -Level INFO -Message ('User {0}, RAM {1} GB, portable computer: {2}' -f [Security.Principal.WindowsIdentity]::GetCurrent().Name, $script:RamGb, $script:IsPortable)
     Write-Log -Level INFO -Message ('Options: {0}' -f (($opt.Keys | Where-Object { $opt[$_] -is [bool] -and $opt[$_] } | Sort-Object) -join ', '))
 
-    if (-not $opt['DryRun'] -or $opt['Undo']) { Import-Baseline }  # &rem LINT:IGNORE-LINE E042
+    if (-not $opt['DryRun'] -or $opt['Undo']) { Import-Baseline }
 
-    if ($opt['Undo']) {  # &rem LINT:IGNORE-LINE E042
+    if ($opt['Undo']) {
         Invoke-Undo
         Show-Summary
         $script:ExitCode = if (@($script:Results | Where-Object { $_.Status -eq 'Failed' }).Count -gt 0) { 1 } else { 0 }
         return
     }
 
-    if ($opt['DryRun']) {  # &rem LINT:IGNORE-LINE E042
+    if ($opt['DryRun']) {
         Write-Log -Level DRY -Message 'Dry run: nothing will be changed.'
     }
     elseif ($opt['NoRestorePoint']) {
@@ -1278,10 +1278,10 @@ function Invoke-Main {
     if ($opt['Tdr']) { $steps.Add(@{ Name = 'GPU timeout (TDR)'; Run = { Invoke-StepTdr } }) }
 
     $notSelected = @()
-    if (-not $opt['Mouse']) { $notSelected += '/mouse' }  # &rem LINT:IGNORE-LINE E042
-    if (-not $opt['Cpu']) { $notSelected += '/cpu' }  # &rem LINT:IGNORE-LINE E042
-    if (-not $opt['SysMain']) { $notSelected += '/sysmain' }  # &rem LINT:IGNORE-LINE E042
-    if (-not $opt['Tdr']) { $notSelected += '/tdr' }  # &rem LINT:IGNORE-LINE E042
+    if (-not $opt['Mouse']) { $notSelected += '/mouse' }
+    if (-not $opt['Cpu']) { $notSelected += '/cpu' }
+    if (-not $opt['SysMain']) { $notSelected += '/sysmain' }
+    if (-not $opt['Tdr']) { $notSelected += '/tdr' }
     if ($notSelected.Count -gt 0) {
         Write-Log -Level INFO -Message ('Optional tweaks not selected: {0} (or /all).' -f ($notSelected -join ' '))
     }
@@ -1310,7 +1310,7 @@ function Invoke-Main {
 }
 
 # OPTWIN_NORUN lets the test suite load the functions above without running them.
-if ([string]::IsNullOrEmpty($env:OPTWIN_NORUN)) {  # &rem LINT:IGNORE-LINE E001,E042
+if ([string]::IsNullOrEmpty($env:OPTWIN_NORUN)) {
     try {
         Invoke-Main
     }
@@ -1324,4 +1324,4 @@ if ([string]::IsNullOrEmpty($env:OPTWIN_NORUN)) {  # &rem LINT:IGNORE-LINE E001,
     }
     Wait-ForKey
     exit $script:ExitCode  # &rem LINT:IGNORE-LINE P006
-}  # &rem LINT:IGNORE-LINE E008
+}

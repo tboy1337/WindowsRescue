@@ -1,1 +1,1 @@
-Get-Date -Format yyyyMMdd-HHmmss
+[DateTime]::Now.ToString('yyyyMMdd-HHmmss')

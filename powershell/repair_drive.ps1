@@ -208,8 +208,8 @@ function Invoke-DriveRepair {
     if ($result.ReturnValue -ne 1) { return [int]$result.ReturnValue }
     if (-not (Confirm-Repair 'Repair scheduled. Restart now without forcing apps closed? Choose N to restart later')) { return 0 }
     Write-RescueLog -Level 'INFO' -Message 'Requesting immediate, non-forced restart.'
-    $shutdown = Join-Path ([Environment]::SystemDirectory) 'shutdown.exe'
-    $reboot = Start-Process -FilePath $shutdown -ArgumentList @(
+    $shutdownExe = Join-Path ([Environment]::SystemDirectory) 'shutdown.exe'
+    $reboot = Start-Process -FilePath $shutdownExe -ArgumentList @(
         '/r', '/t', '0', '/c', '"WindowsRescue scheduled a disk repair."'
     ) -Wait -PassThru -NoNewWindow
     if ($reboot.ExitCode -ne 0) {

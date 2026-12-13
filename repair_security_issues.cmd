@@ -45,7 +45,6 @@ rem Write the embedded PowerShell script to WR_PS1 and return its write status.
 (
 echo(# Turn the firewall and Defender real-time protection back on when they are off,
 echo(# and disable the built-in Guest account. Remote Desktop, shares, certificates,
-rem LINT:IGNORE SEC010
 echo(# scheduled tasks, and the password policy are reported and not changed.
 echo($ErrorActionPreference = 'Stop'
 echo(

@@ -282,8 +282,8 @@ echo(    if ^($result.ReturnValue -eq 0^) { return 0 }
 echo(    if ^($result.ReturnValue -ne 1^) { return [int]$result.ReturnValue }
 echo(    if ^(-not ^(Confirm-Repair 'Repair scheduled. Restart now without forcing apps closed? Choose N to restart later'^)^) { return 0 }
 echo(    Write-RescueLog -Level 'INFO' -Message 'Requesting immediate, non-forced restart.'
-echo(    $shutdown = Join-Path ^([Environment]::SystemDirectory^) 'shutdown.exe'
-echo(    $reboot = Start-Process -FilePath $shutdown -ArgumentList @^(
+echo(    $shutdownExe = Join-Path ^([Environment]::SystemDirectory^) 'shutdown.exe'
+echo(    $reboot = Start-Process -FilePath $shutdownExe -ArgumentList @^(
 echo(        '/r', '/t', '0', '/c', '^"WindowsRescue scheduled a disk repair.^"'
 echo(    ^) -Wait -PassThru -NoNewWindow
 echo(    if ^($reboot.ExitCode -ne 0^) {

@@ -21,7 +21,7 @@ exit /b 1
 set "LOGDIR=%SystemRoot%\Logs\WindowsRescue"
 if not exist "%LOGDIR%\" md "%LOGDIR%" >nul 2>&1
 set "STAMP=%RANDOM%%RANDOM%"
-for /f "usebackq delims=" %%T in (`powershell.exe -NoLogo -NoProfile -NonInteractive -Command "Get-Date -Format yyyyMMdd_HHmmss"`) do set "STAMP=%%T"
+for /f "usebackq delims=" %%T in (`powershell.exe -NoLogo -NoProfile -NonInteractive -Command "[DateTime]::Now.ToString('yyyyMMdd_HHmmss')"`) do set "STAMP=%%T"
 set "LOGFILE=%LOGDIR%\repair_windows_%STAMP%.log"
 set "WORK=%LOGDIR%\dism_%STAMP%_%RANDOM%"
 md "%WORK%" || exit /b 1
@@ -70,7 +70,7 @@ if /I "%CHECK_STATE%"=="CORRUPT" goto :restore
 if /I "%SCAN_STATE%"=="CORRUPT" goto :restore
 if /I "%CHECK_STATE%"=="HEALTHY" if /I "%SCAN_STATE%"=="HEALTHY" (
     echo DISM found no component store corruption. RestoreHealth was not run.
-    goto :sfc
+    goto :run_sfc
 )
 
 :unverified
@@ -90,7 +90,7 @@ if not "%RESTORE_RC%"=="0" (
     goto :finish
 )
 
-:sfc
+:run_sfc
 echo Running SFC. This can take a long time.
 sfc /scannow
 set "SFC_RC=%ERRORLEVEL%"

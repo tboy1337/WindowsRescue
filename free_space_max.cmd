@@ -1,6 +1,5 @@
 @echo off
 rem Preserve literal exclamation marks in the sibling script path.
-rem LINT:IGNORE P003
 setlocal EnableExtensions DisableDelayedExpansion
 if not "%~2"=="" exit /b 2
 rem Bracket form rejects a quoted-empty argument that the tilde modifier strips.

@@ -16,7 +16,7 @@ if not "%1"=="" exit /b 2
 set "REG=%SystemRoot%\System32\reg.exe"
 set "KEY=HKLM\SYSTEM\CurrentControlSet\Control\FileSystem"
 rem Registry columns are whitespace-delimited; the redirect belongs to the nested command.
-rem LINT:IGNORE E030,W035
+rem LINT:IGNORE W035
 for /f "usebackq tokens=1,2,3" %%A in (`call "%REG%" query "%KEY%" /v LongPathsEnabled 2^>nul`) do if /i "%%A %%B %%C"=="LongPathsEnabled REG_DWORD 0x1" (
     echo Long paths are already enabled.
     exit /b 0

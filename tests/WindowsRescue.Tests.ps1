@@ -66,8 +66,8 @@ Describe 'Checked-in scripts match the batch files' {
             $text.Replace('if defined WINDOWSRESCUE_EXTRACT', 'if not defined WINDOWSRESCUE_EXTRACT'),
             $text.Replace('if defined WINDOWSRESCUE_EXTRACT', "call :admin_ok`r`nif defined WINDOWSRESCUE_EXTRACT"),
             $text.Replace('echo(param^(', 'echo(param^( & call :admin_ok'),
-            $text.Replace('rem LINT:IGNORE E006', 'rem LINT:IGNORE E006 & call :admin_ok'),
-            $text.Replace('rem LINT:IGNORE S019', 'rem LINT:IGNORE S019 & call :admin_ok'),
+            $text.Replace('rem The extraction gate requires this caller-supplied path.', 'rem The extraction gate requires this caller-supplied path. & call :admin_ok'),
+            $text.Replace('rem LINT:IGNORE SEC020', 'rem LINT:IGNORE SEC020 & call :admin_ok'),
             $text.Replace('goto :write_ps1', 'goto :admin_ok')
         )) { { Assert-RescueExtractionBranch $modified } | Should -Throw }
         $optimizer = [IO.File]::ReadAllText((Join-Path $script:Root 'optimize_windows.cmd'))
@@ -776,8 +776,10 @@ function Start-Process {
     It 'prints both timestamp formats' {
         $compact = Invoke-RescueInline -Path (Join-Path $script:Root 'ps\Get-RescueStamp_yyyyMMdd-HHmmss.ps1')
         $underscored = Invoke-RescueInline -Path (Join-Path $script:Root 'ps\Get-RescueStamp_yyyyMMdd_HHmmss.ps1')
+        $dateTime = Invoke-RescueInline -Path (Join-Path $script:Root 'ps\Get-RescueStampDateTime_yyyyMMdd_HHmmss.ps1')
         $compact | Should -Match '^\d{8}-\d{6}$'
         $underscored | Should -Match '^\d{8}_\d{6}$'
+        $dateTime | Should -Match '^\d{8}_\d{6}$'
     }
 
     It 'returns 2 only when the computer is domain joined' {

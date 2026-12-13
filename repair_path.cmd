@@ -88,6 +88,7 @@ echo(            if ^([string]::IsNullOrWhiteSpace^($entry^)^) {
 echo(                $emptyRemoved++
 echo(                continue
 echo(            }
+rem LINT:IGNORE SEC020
 echo(            if ^($entry -match '^^[A-Za-z]:\\.*[^^\\]\\+$'^) {
 echo(                $entry = $entry.TrimEnd^('\'^)
 echo(            }

@@ -39,20 +39,17 @@ exit /b 1
 w32tm /resync /nowait
 if not "%ERRORLEVEL%"=="0" goto :failed
 echo Sync requested.
-rem LINT:IGNORE W004
 goto :menu
 
 :rediscover
 w32tm /resync /rediscover
 if not "%ERRORLEVEL%"=="0" goto :failed
 echo Time synchronization completed.
-rem LINT:IGNORE W004
 goto :menu
 
 :rebuild
 echo Re-registration removes existing Windows Time settings.
 "%SystemRoot%\System32\choice.exe" /C YN /M "Rebuild Windows Time"
-rem LINT:IGNORE W004
 if not "%ERRORLEVEL%"=="1" goto :menu
 set "WR_TIME_TARGET=Stopped"
 call :set_state
@@ -80,7 +77,6 @@ set "WR_TIME_TARGET=Running"
 call :set_state
 set "RC=%ERRORLEVEL%"
 if not "%RC%"=="0" if not "%RC%"=="2" goto :failed
-rem LINT:IGNORE W004
 goto :rediscover
 
 :unregister_failed
@@ -96,7 +92,6 @@ if "%RC%"=="0" goto :configure
 if not "%RC%"=="2" goto :failed
 echo This overrides the domain time hierarchy.
 "%SystemRoot%\System32\choice.exe" /C YN /M "Apply manual peers"
-rem LINT:IGNORE W004
 if not "%ERRORLEVEL%"=="1" goto :menu
 
 :configure
@@ -105,7 +100,6 @@ call :set_state
 set "START_RC=%ERRORLEVEL%"
 if not "%START_RC%"=="0" if not "%START_RC%"=="2" goto :failed
 w32tm /config /manualpeerlist:"0.pool.ntp.org,0x8 1.pool.ntp.org,0x8 2.pool.ntp.org,0x8 3.pool.ntp.org,0x8" /syncfromflags:manual /reliable:NO /update
-rem LINT:IGNORE W004
 if "%ERRORLEVEL%"=="0" goto :rediscover
 if not "%START_RC%"=="0" goto :failed
 set "WR_TIME_TARGET=Stopped"
@@ -114,7 +108,6 @@ call :set_state
 :failed
 echo ERROR: Time service operation failed. See preceding diagnostics.
 set "FAILED=1"
-rem LINT:IGNORE W004
 goto :menu
 
 rem Apply WR_TIME_TARGET and return the service transition status.

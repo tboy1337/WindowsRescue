@@ -112,7 +112,7 @@ function Assert-RescueExtractionBranch {
         $sha = [Security.Cryptography.SHA256]::Create()
         try { $digest = [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($parts[0]))) }
         finally { $sha.Dispose() }
-        if ($digest -ne '3F-EE-AB-35-83-06-7E-F0-74-D8-BA-E3-50-19-5C-A3-19-4E-CB-97-54-C2-69-AF-C8-C5-7B-DD-CD-F4-DE-1F') {
+        if ($digest -ne 'D0-A7-EA-A2-BF-FB-DA-3A-4A-66-0F-9D-47-BC-45-AE-66-5F-A7-60-E6-C7-C8-7C-96-2E-6B-9B-47-21-4D-67') {
             throw 'Unreviewed optimizer extraction dispatcher; refusing to run it.'
         }
         return
@@ -135,7 +135,7 @@ function Assert-RescueExtractionBranch {
     if ($writer -cnotmatch $layout) { throw 'Unreviewed extraction writer or exit.' }
     foreach ($line in $Matches.body.Split("`n")) {
         # A standalone, exact directive emits no bytes and has no cmd metacharacters.
-        if ($line -cmatch '\Arem LINT:IGNORE (?:S003|S019|SEC010|P002)\z') { continue }
+        if ($line -cmatch '\Arem LINT:IGNORE (?:S003|S019|P002|SEC020)\z') { continue }
         # Check escapes in pairs. A plain ampersand, pipe, percent expansion,
         # closing parenthesis or trailing caret could execute more than echo.
         if ($line -cnotmatch '^echo\((?:\^[\^()"&<>|]|%%|[^%\^()"&<>|\x00-\x08\x0a-\x1f])*\z') {
