@@ -24,19 +24,15 @@ echo Checking if %SystemDrive% is an SSD...
 set "IsSSD=false"
 set "PhysicalDiskNum="
 
-REM Find which physical disk contains the C: drive using PowerShell
-for /f %%i in ('powershell -command "Get-Partition -DriveLetter '%SystemDrive:~0,1%' | Select-Object -ExpandProperty DiskNumber" 2^>nul') do (
+REM Find the disk and media type with a single PowerShell process
+for /f "tokens=1,2 delims=|" %%i in ('powershell -NoProfile -Command "$partition = Get-Partition -DriveLetter '%SystemDrive:~0,1%' -ErrorAction SilentlyContinue; if ($partition) { $disk = Get-Disk -Number $partition.DiskNumber -ErrorAction SilentlyContinue; if ($disk) { Write-Output ('{0}|{1}' -f $disk.Number, $disk.MediaType) } }" 2^>nul') do (
     set "PhysicalDiskNum=%%i"
+    if /i "%%j"=="SSD" set "IsSSD=true"
 )
 
 if "!PhysicalDiskNum!"=="" (
     echo WARNING: Could not determine physical disk type for %SystemDrive% - assuming SSD for safety
     set "IsSSD=true"
-) else (
-    REM Check if this physical disk is an SSD
-    for /f %%i in ('powershell -command "Get-PhysicalDisk | Where-Object {$_.DeviceID -eq !PhysicalDiskNum!} | Select-Object -ExpandProperty MediaType" 2^>nul') do (
-        if /i "%%i"=="SSD" set "IsSSD=true"
-    )
 )
 
 if "!IsSSD!"=="true" (
