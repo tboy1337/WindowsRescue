@@ -36,12 +36,16 @@ if "%RC%"=="4" goto :peers
 exit /b 1
 
 :quick
+call :ensure_running
+if errorlevel 1 goto :failed
 w32tm /resync /nowait
 if not "%ERRORLEVEL%"=="0" goto :failed
 echo Sync requested.
 goto :menu
 
 :rediscover
+call :ensure_running
+if errorlevel 1 goto :failed
 w32tm /resync /rediscover
 if not "%ERRORLEVEL%"=="0" goto :failed
 echo Time synchronization completed.
@@ -114,3 +118,12 @@ rem Apply WR_TIME_TARGET and return the service transition status.
 :set_state
 "%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -Command "try { $s = Get-Service -Name w32time -ErrorAction Stop; $target = $env:WR_TIME_TARGET; if ($s.Status -eq $target) { exit 2 }; if ($target -eq 'Running') { $s.Start() } elseif ($target -eq 'Stopped') { Stop-Service -InputObject $s -NoWait -Confirm:$false -ErrorAction Stop } else { throw 'Invalid time service target.' }; $s.WaitForStatus($target, [TimeSpan]::FromSeconds(30)); exit 0 } catch { Write-Output $_.Exception.Message; if ($_.FullyQualifiedErrorId -like 'NoServiceFoundForGivenName,*') { exit 3 }; exit 1 }"
 exit /b %ERRORLEVEL%
+
+rem Start Windows Time when a sync is requested and the service is stopped.
+:ensure_running
+set "WR_TIME_TARGET=Running"
+call :set_state
+set "RC=%ERRORLEVEL%"
+if "%RC%"=="0" exit /b 0
+if "%RC%"=="2" exit /b 0
+exit /b 1

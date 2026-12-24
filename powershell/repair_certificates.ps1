@@ -83,13 +83,21 @@ function Invoke-CertificateRepair {
                 Invoke-Certutil -Arguments @('-f', '-verifyCTL', $ctl)
             }
             catch {
-                $failed = $true
-                Write-RescueLog -Level 'ERROR' -Message ("Fresh {0} verification failed: {1}" -f $ctl, $_.Exception.Message)
-                try {
-                    Invoke-Certutil -Arguments @('-verifyCTL', $ctl)
-                    Write-RescueLog -Level 'INFO' -Message "Cached $ctl verified; freshness was not established."
+                $code = $_.Exception.Data['CertutilExitCode']
+                # 0x80090008 is NTE_BAD_ALGID. This Windows build can reject newer
+                # root-list algorithms even when the synchronized CTL is current.
+                if ($code -eq -2146893816) {
+                    Write-RescueLog -Level 'WARN' -Message ("Fresh {0} verification reported an unsupported algorithm on this Windows build: {1}" -f $ctl, $_.Exception.Message)
                 }
-                catch { Write-RescueLog -Level 'WARN' -Message ("Cached {0} verification also failed: {1}" -f $ctl, $_.Exception.Message) }
+                else {
+                    $failed = $true
+                    Write-RescueLog -Level 'ERROR' -Message ("Fresh {0} verification failed: {1}" -f $ctl, $_.Exception.Message)
+                    try {
+                        Invoke-Certutil -Arguments @('-verifyCTL', $ctl)
+                        Write-RescueLog -Level 'INFO' -Message "Cached $ctl verified; freshness was not established."
+                    }
+                    catch { Write-RescueLog -Level 'WARN' -Message ("Cached {0} verification also failed: {1}" -f $ctl, $_.Exception.Message) }
+                }
             }
             if ($synced) {
                 try {

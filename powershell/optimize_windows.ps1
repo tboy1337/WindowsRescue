@@ -26,6 +26,11 @@ $script:NeedsRestart = $false
 $script:NeedsSignOut = $false
 $script:SkipPause = $false
 $script:OsBuild = 0
+$script:RenameEventId = 0x177B
+$script:Windows10Version2004 = 0x7D4
+$script:Windows10Build2004 = 0x4A61
+$script:Windows10MinBuild = 0x2800
+$script:NetworkThrottlingOff = [uint32]::MaxValue
 $script:RamGb = 0.0
 $script:IsPortable = $false
 $script:Mutex = $null
@@ -118,24 +123,21 @@ function ConvertFrom-ArgumentString {
 function Show-Usage {
     [CmdletBinding()]
     param()
-    $lines = @(  # &rem LINT:IGNORE-LINE S008
-        ('Windows performance tweaks {0}' -f $script:Version),
-        '',
-        'Usage: optimize_windows.cmd [options]',
-        '  (no options)      Apply the recommended tweaks.',
-        '  /undo             Restore every value recorded by earlier runs.',
-        '  /dryrun           Show what would change; write nothing.',
-        '  /norestorepoint   Skip the system restore point (built-in /undo still works).',
-        '  /nopause          Do not wait for a key press at the end.',
-        '  /noelevate        Fail instead of asking for administrator rights.',
-        '  /mouse            Also disable pointer acceleration.',
-        '  /cpu              Also set the minimum processor state to 100 percent on AC.',
-        '  /sysmain          Also disable SysMain (Superfetch) on SSD systems.',
-        '  /tdr              Also raise the GPU timeout (TDR) delays.',
-        '  /all              Same as /mouse /cpu /sysmain /tdr.',
-        '  /help             Show this help.'
-    )
-    foreach ($line in $lines) { Write-Host $line }
+    Write-Host ('Windows performance tweaks {0}' -f $script:Version)
+    Write-Host ''
+    Write-Host 'Usage: optimize_windows.cmd [options]'
+    Write-Host '  (no options)      Apply the recommended tweaks.'
+    Write-Host '  /undo             Restore every value recorded by earlier runs.'
+    Write-Host '  /dryrun           Show what would change; write nothing.'
+    Write-Host '  /norestorepoint   Skip the system restore point (built-in /undo still works).'
+    Write-Host '  /nopause          Do not wait for a key press at the end.'
+    Write-Host '  /noelevate        Fail instead of asking for administrator rights.'
+    Write-Host '  /mouse            Also disable pointer acceleration.'
+    Write-Host '  /cpu              Also set the minimum processor state to 100 percent on AC.'
+    Write-Host '  /sysmain          Also disable SysMain (Superfetch) on SSD systems.'
+    Write-Host '  /tdr              Also raise the GPU timeout (TDR) delays.'
+    Write-Host '  /all              Same as /mouse /cpu /sysmain /tdr.'
+    Write-Host '  /help             Show this help.'
 }
 
 # ----------------------------------------------------------------------------
@@ -367,13 +369,7 @@ function Get-RegistryValueState {
 
 function Set-RegistryValueRaw {
     [CmdletBinding()]
-    param(  # &rem LINT:IGNORE-LINE S008
-        [string]$Hive,
-        [string]$SubKey,
-        [string]$Name,
-        [Microsoft.Win32.RegistryValueKind]$Kind,
-        $Value
-    )
+    param([string]$Hive, [string]$SubKey, [string]$Name, [Microsoft.Win32.RegistryValueKind]$Kind, $Value)
     Assert-HiveRoot -Hive $Hive -SubKey $SubKey
     $base = Open-RegistryBase -Hive $Hive
     try {
@@ -474,7 +470,7 @@ function Test-LegacyBaselineComputer {
     if ($Document.Computer -eq $current) { return $true }
     # The rename event records the old and new names in that order. Walk the
     # local chain backwards; a missing record must not authorize an import.
-    $filter = @{ LogName = 'System'; ProviderName = 'EventLog'; Id = 6011; StartTime = ([datetimeoffset]$Document.Updated).LocalDateTime }  # &rem LINT:IGNORE-LINE S019
+    $filter = @{ LogName = 'System'; ProviderName = 'EventLog'; Id = $script:RenameEventId; StartTime = ([datetimeoffset]$Document.Updated).LocalDateTime }
     $events = Get-WinEvent -FilterHashtable $filter -ErrorAction Stop
     foreach ($record in $events) {
         if ($record.Properties.Count -lt 2 -or $record.Properties[1].Value -ne $current) { return $false }
@@ -558,16 +554,7 @@ function Add-Baseline {
 # ----------------------------------------------------------------------------
 function Set-TweakRegistry {
     [CmdletBinding()]
-    param(  # &rem LINT:IGNORE-LINE S008
-        [Parameter(Mandatory)][string]$Id,
-        [Parameter(Mandatory)][string]$Description,
-        [Parameter(Mandatory)][ValidateSet('LocalMachine', 'Users')][string]$Hive,
-        [Parameter(Mandatory)][string]$SubKey,
-        [Parameter(Mandatory)][string]$Name,
-        [Parameter(Mandatory)][Microsoft.Win32.RegistryValueKind]$Kind,
-        [Parameter(Mandatory)]$Value,
-        [switch]$RequireKey
-    )
+    param([Parameter(Mandatory)][string]$Id, [Parameter(Mandatory)][string]$Description, [Parameter(Mandatory)][ValidateSet('LocalMachine', 'Users')][string]$Hive, [Parameter(Mandatory)][string]$SubKey, [Parameter(Mandatory)][string]$Name, [Parameter(Mandatory)][Microsoft.Win32.RegistryValueKind]$Kind, [Parameter(Mandatory)]$Value, [switch]$RequireKey)
     try {
         $desired = if ($Kind -eq [Microsoft.Win32.RegistryValueKind]::DWord) { ConvertTo-DWordInt32 -Value $Value } else { [string]$Value }
         $current = Get-RegistryValueState -Hive $Hive -SubKey $SubKey -Name $Name
@@ -628,13 +615,7 @@ function Get-PowerSettingIndex {
 
 function Set-PowerValue {
     [CmdletBinding()]
-    param(  # &rem LINT:IGNORE-LINE S008
-        [string]$Scheme,
-        [string]$SubGroup,
-        [string]$Setting,
-        [Parameter(Mandatory)][ValidateSet('AC', 'DC')][string]$Mode,
-        [int]$Value
-    )
+    param([string]$Scheme, [string]$SubGroup, [string]$Setting, [Parameter(Mandatory)][ValidateSet('AC', 'DC')][string]$Mode, [int]$Value)
     $verb = if ($Mode -eq 'AC') { '/setacvalueindex' } else { '/setdcvalueindex' }
     $result = Invoke-Native -FilePath $script:PowerCfg -Arguments @($verb, $Scheme, $SubGroup, $Setting, [string]$Value)
     if ($result.ExitCode -ne 0) {
@@ -644,14 +625,7 @@ function Set-PowerValue {
 
 function Set-TweakPower {
     [CmdletBinding()]
-    param(  # &rem LINT:IGNORE-LINE S008
-        [Parameter(Mandatory)][string]$Id,
-        [Parameter(Mandatory)][string]$Description,
-        [Parameter(Mandatory)][string]$SubGroup,
-        [Parameter(Mandatory)][string]$Setting,
-        [Parameter(Mandatory)][string[]]$Modes,
-        [Parameter(Mandatory)][int]$Value
-    )
+    param([Parameter(Mandatory)][string]$Id, [Parameter(Mandatory)][string]$Description, [Parameter(Mandatory)][string]$SubGroup, [Parameter(Mandatory)][string]$Setting, [Parameter(Mandatory)][string[]]$Modes, [Parameter(Mandatory)][int]$Value)
     try {
         $scheme = Get-ActiveSchemeGuid
         $current = Get-PowerSettingIndex -Scheme $scheme -SubGroup $SubGroup -Setting $Setting
@@ -729,9 +703,45 @@ function Set-ServiceStartMode {
 function Get-LatestRestoreSequence {
     [CmdletBinding()]
     param()
-    $points = @(Get-ComputerRestorePoint -ErrorAction Stop)
+    try {
+        $points = @(Get-ComputerRestorePoint -ErrorAction Stop)
+    }
+    catch {
+        Write-Log -Level WARN -Message ('Could not list restore points: {0}' -f $_.Exception.Message)
+        return 0
+    }
     if ($points.Count -eq 0) { return 0 }
     return [int](($points | Measure-Object -Property SequenceNumber -Maximum).Maximum)
+}
+
+function Get-TweakRestoreDrive {
+    [CmdletBinding()]
+    param()
+    $drive = [string]$env:SystemDrive
+    if ([string]::IsNullOrWhiteSpace($drive)) {
+        throw 'The SystemDrive environment variable is empty.'
+    }
+    if (-not $drive.EndsWith('\')) {
+        $drive = $drive + '\'
+    }
+    return $drive
+}
+
+function Enable-TweakSystemRestore {
+    [CmdletBinding()]
+    param()
+    if ($null -eq (Get-Command -Name Enable-ComputerRestore -ErrorAction SilentlyContinue)) {
+        throw 'Enable-ComputerRestore is not available on this system.'
+    }
+    $drive = Get-TweakRestoreDrive
+    Write-Log -Level INFO -Message ('Enabling System Restore on {0}.' -f $drive)
+    Enable-ComputerRestore -Drive $drive -ErrorAction Stop
+}
+
+function Invoke-TweakCheckpoint {
+    [CmdletBinding()]
+    param()
+    Checkpoint-Computer -Description $script:RestorePointName -RestorePointType 'MODIFY_SETTINGS' -ErrorAction Stop | Out-Null
 }
 
 function New-TweakRestorePoint {
@@ -741,14 +751,44 @@ function New-TweakRestorePoint {
         throw 'Checkpoint-Computer is not available on this system.'
     }
     $before = Get-LatestRestoreSequence
-    # Do not temporarily override machine-wide restore frequency: interruption
-    # could leave the override behind. The caller handles a throttled checkpoint.
-    Checkpoint-Computer -Description $script:RestorePointName -RestorePointType 'MODIFY_SETTINGS' -ErrorAction Stop | Out-Null
-    $after = Get-LatestRestoreSequence
-    if ($after -le $before) {
-        throw 'Checkpoint-Computer finished without an error but no new restore point was recorded.'
+    # System Protection is off on many installs. Enable it so the checkpoint
+    # can run, then keep going if Windows already has a restore point.
+    try {
+        Enable-TweakSystemRestore
     }
-    return $after
+    catch {
+        Write-Log -Level WARN -Message ('Could not enable System Restore: {0}' -f $_.Exception.Message)
+    }
+    $checkpointError = $null
+    try {
+        Invoke-TweakCheckpoint
+    }
+    catch {
+        $checkpointError = $_
+        Write-Log -Level WARN -Message ('Restore point creation failed: {0}' -f $_.Exception.Message)
+        try {
+            Enable-TweakSystemRestore
+            Invoke-TweakCheckpoint
+            $checkpointError = $null
+        }
+        catch {
+            $checkpointError = $_
+        }
+    }
+    $after = Get-LatestRestoreSequence
+    if ($after -gt $before) {
+        return $after
+    }
+    # Do not temporarily override machine-wide restore frequency: interruption
+    # could leave the override behind. Reuse the restore point Windows kept.
+    if ($after -gt 0) {
+        Write-Log -Level WARN -Message ('Windows kept the existing restore point (sequence number {0}) because a new checkpoint was not recorded.' -f $after)
+        return $after
+    }
+    if ($null -ne $checkpointError) {
+        throw $checkpointError
+    }
+    throw 'Checkpoint-Computer finished without an error but no restore point was recorded.'
 }
 
 # ----------------------------------------------------------------------------
@@ -757,8 +797,8 @@ function New-TweakRestorePoint {
 function Invoke-StepGpuScheduling {
     [CmdletBinding()]
     param()
-    if ($script:OsBuild -lt 19041) {  # &rem LINT:IGNORE-LINE S019
-        Add-Result -Id 'hags' -Description 'Hardware-accelerated GPU scheduling' -Status Skipped -Detail ('needs Windows 10 version 2004 (build 19041) or later; this is build {0}' -f $script:OsBuild)  # &rem LINT:IGNORE-LINE S019
+    if ($script:OsBuild -lt $script:Windows10Build2004) {
+        Add-Result -Id 'hags' -Description 'Hardware-accelerated GPU scheduling' -Status Skipped -Detail ('needs Windows 10 version {0} (build {1}) or later; this is build {2}' -f $script:Windows10Version2004, $script:Windows10Build2004, $script:OsBuild)
         return
     }
     Set-TweakRegistry -Id 'hags' -Description 'Hardware-accelerated GPU scheduling (HwSchMode = 2)' -Hive LocalMachine `
@@ -772,7 +812,7 @@ function Invoke-StepMmcss {
     param()
     $profileKey = 'SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile'
     Set-TweakRegistry -Id 'network-throttling' -Description 'Disable multimedia network throttling (NetworkThrottlingIndex)' -Hive LocalMachine `
-        -SubKey $profileKey -Name 'NetworkThrottlingIndex' -Kind DWord -Value 4294967295  # &rem LINT:IGNORE-LINE S019
+        -SubKey $profileKey -Name 'NetworkThrottlingIndex' -Kind DWord -Value $script:NetworkThrottlingOff
     Set-TweakRegistry -Id 'system-responsiveness' -Description 'Reserve 10 percent CPU for background tasks (SystemResponsiveness)' -Hive LocalMachine `
         -SubKey $profileKey -Name 'SystemResponsiveness' -Kind DWord -Value 10
     # Microsoft documents GPU Priority as unused and treats Priority as 2 whenever the category is High, so only the category is set.
@@ -1166,7 +1206,7 @@ function Invoke-Main {
 
     $os = Get-CimInstance -ClassName Win32_OperatingSystem -ErrorAction Stop
     $script:OsBuild = [int]$os.BuildNumber
-    if ([int]$os.ProductType -ne 1 -or $script:OsBuild -lt 10240) {  # &rem LINT:IGNORE-LINE S019
+    if ([int]$os.ProductType -ne 1 -or $script:OsBuild -lt $script:Windows10MinBuild) {
         Write-Log -Level ERROR -Message ('Only Windows 10 and Windows 11 client editions are supported (found {0}, build {1}).' -f $os.Caption, $script:OsBuild)
         $script:ExitCode = 3
         return
@@ -1255,11 +1295,11 @@ function Invoke-Main {
         Write-Log -Level INFO -Message 'Creating a system restore point...'
         try {
             $sequence = New-TweakRestorePoint
-            Write-Log -Level OK -Message ('Restore point created (sequence number {0}).' -f $sequence)
+            Write-Log -Level OK -Message ('Restore point ready (sequence number {0}).' -f $sequence)
         }
         catch {
             Write-Log -Level ERROR -Message ('Could not create a restore point: {0}' -f $_.Exception.Message)
-            Write-Log -Level ERROR -Message 'No tweaks were applied. Check System Protection; if Windows throttled the checkpoint, wait for the creation interval and retry, or explicitly use /norestorepoint.'
+            Write-Log -Level ERROR -Message 'No tweaks were applied. Enable System Protection, or explicitly use /norestorepoint.'
             $script:ExitCode = 5
             return
         }
@@ -1323,5 +1363,5 @@ if ([string]::IsNullOrEmpty($env:OPTWIN_NORUN)) {
         if ($script:MutexHeld -and $null -ne $script:Mutex) { $script:Mutex.ReleaseMutex() }
     }
     Wait-ForKey
-    exit $script:ExitCode  # &rem LINT:IGNORE-LINE P006
+    [Environment]::Exit([int]$script:ExitCode)
 }

@@ -144,7 +144,15 @@ echo(
 echo(function Set-CacheStartMode {
 echo(    param^([string]$Name, [string]$Mode^)
 echo(    ^& ^(Join-Path ^([Environment]::SystemDirectory^) 'sc.exe'^) config $Name start= $Mode ^| Out-Host
-echo(    if ^($LASTEXITCODE -ne 0^) { throw ^"Cannot set $Name startup to $Mode ^(sc.exe exit $LASTEXITCODE^).^" }
+echo(    $code = $LASTEXITCODE
+echo(    if ^($code -eq 0^) { return $true }
+echo(    # Windows Installer is owned by TrustedInstaller. Administrators can stop it
+echo(    # but cannot change its startup type, so access denied is not a reset failure.
+echo(    if ^($code -eq 5^) {
+echo(        Write-RescueLog -Level 'WARN' -Message ^(^"Startup mode of {0} cannot be changed ^(access denied^). Continuing without disabling it.^" -f $Name^)
+echo(        return $false
+echo(    }
+echo(    throw ^"Cannot set $Name startup to $Mode ^(sc.exe exit $code^).^"
 echo(}
 echo(
 echo(function Protect-CacheMove {
@@ -154,8 +162,9 @@ echo(        $mode = Get-CacheStartMode $name
 echo(        if ^($mode -eq 'disabled' -and ^($Held.ContainsKey^($name^) -or $Modes[$name] -eq 'disabled'^)^) { continue }
 echo(        if ^($mode -ne $Modes[$name]^) { throw ^"Concurrent change to startup mode of $name; leaving it alone.^" }
 echo(        $Held[$name] = $true
-rem LINT:IGNORE S003
-echo(        Set-CacheStartMode $name 'disabled'
+echo(        if ^(^(Set-CacheStartMode $name 'disabled'^) -eq $false^) {
+echo(            $Held.Remove^($name^)
+echo(        }
 echo(    }
 echo(}
 echo(

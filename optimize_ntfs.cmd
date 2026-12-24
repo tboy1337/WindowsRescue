@@ -60,7 +60,10 @@ echo Choose reservation level 1, 2, 3 or 4; higher levels reserve more space.
 "%SystemRoot%\System32\choice.exe" /C 1234Q /M "MFT zone level"
 set "MFTCHOICE=%errorlevel%"
 if "%MFTCHOICE%"=="5" goto :quit
+rem Numeric LSS/GTR cannot be quoted without turning the comparison into a string compare.
+rem LINT:IGNORE W021
 if %MFTCHOICE% LSS 1 exit /b 1
+rem LINT:IGNORE W021
 if %MFTCHOICE% GTR 4 exit /b 1
 fsutil behavior set mftzone "%MFTCHOICE%"
 if errorlevel 1 (
@@ -78,7 +81,10 @@ echo   3  do not create them except on the system volume
 "%SystemRoot%\System32\choice.exe" /C 0123Q /M "Short name creation mode"
 set "DOT3CHOICE=%errorlevel%"
 if "%DOT3CHOICE%"=="5" goto :quit
+rem Numeric LSS/GTR cannot be quoted without turning the comparison into a string compare.
+rem LINT:IGNORE W021
 if %DOT3CHOICE% LSS 1 exit /b 1
+rem LINT:IGNORE W021
 if %DOT3CHOICE% GTR 4 exit /b 1
 set /a DOT3CHOICE-=1
 fsutil behavior set disable8dot3 "%DOT3CHOICE%"

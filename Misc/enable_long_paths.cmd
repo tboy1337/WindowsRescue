@@ -16,8 +16,10 @@ if not "%1"=="" exit /b 2
 set "REG=%SystemRoot%\System32\reg.exe"
 set "KEY=HKLM\SYSTEM\CurrentControlSet\Control\FileSystem"
 rem Registry columns are whitespace-delimited; the redirect belongs to the nested command.
+set "LONG_PATHS_ON="
 rem LINT:IGNORE W035
-for /f "usebackq tokens=1,2,3" %%A in (`call "%REG%" query "%KEY%" /v LongPathsEnabled 2^>nul`) do if /i "%%A %%B %%C"=="LongPathsEnabled REG_DWORD 0x1" (
+for /f "usebackq tokens=1,2,3" %%A in (`call "%REG%" query "%KEY%" /v LongPathsEnabled 2^>nul`) do if /i "%%A %%B %%C"=="LongPathsEnabled REG_DWORD 0x1" set "LONG_PATHS_ON=1"
+if defined LONG_PATHS_ON (
     echo Long paths are already enabled.
     exit /b 0
 )
@@ -33,11 +35,10 @@ if errorlevel 1 (
 :enable
 "%REG%" add "%KEY%" /v LongPathsEnabled /t REG_DWORD /d 1 /f
 rem LongPathsEnabled was written, so tell the operator a restart may be needed.
-if %errorlevel% equ 0 (
-    echo LongPathsEnabled has been set to 1.
-    echo You may need to restart for all applications to pick up the change.
-    exit /b 0
-) else (
+if errorlevel 1 (
     echo Failed to set LongPathsEnabled.
     exit /b 1
 )
+echo LongPathsEnabled has been set to 1.
+echo You may need to restart for all applications to pick up the change.
+exit /b 0

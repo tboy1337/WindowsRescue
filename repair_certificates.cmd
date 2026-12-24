@@ -128,13 +128,21 @@ echo(            try {
 echo(                Invoke-Certutil -Arguments @^('-f', '-verifyCTL', $ctl^)
 echo(            }
 echo(            catch {
-echo(                $failed = $true
-echo(                Write-RescueLog -Level 'ERROR' -Message ^(^"Fresh {0} verification failed: {1}^" -f $ctl, $_.Exception.Message^)
-echo(                try {
-echo(                    Invoke-Certutil -Arguments @^('-verifyCTL', $ctl^)
-echo(                    Write-RescueLog -Level 'INFO' -Message ^"Cached $ctl verified; freshness was not established.^"
+echo(                $code = $_.Exception.Data['CertutilExitCode']
+echo(                # 0x80090008 is NTE_BAD_ALGID. This Windows build can reject newer
+echo(                # root-list algorithms even when the synchronized CTL is current.
+echo(                if ^($code -eq -2146893816^) {
+echo(                    Write-RescueLog -Level 'WARN' -Message ^(^"Fresh {0} verification reported an unsupported algorithm on this Windows build: {1}^" -f $ctl, $_.Exception.Message^)
 echo(                }
-echo(                catch { Write-RescueLog -Level 'WARN' -Message ^(^"Cached {0} verification also failed: {1}^" -f $ctl, $_.Exception.Message^) }
+echo(                else {
+echo(                    $failed = $true
+echo(                    Write-RescueLog -Level 'ERROR' -Message ^(^"Fresh {0} verification failed: {1}^" -f $ctl, $_.Exception.Message^)
+echo(                    try {
+echo(                        Invoke-Certutil -Arguments @^('-verifyCTL', $ctl^)
+echo(                        Write-RescueLog -Level 'INFO' -Message ^"Cached $ctl verified; freshness was not established.^"
+echo(                    }
+echo(                    catch { Write-RescueLog -Level 'WARN' -Message ^(^"Cached {0} verification also failed: {1}^" -f $ctl, $_.Exception.Message^) }
+echo(                }
 echo(            }
 echo(            if ^($synced^) {
 echo(                try {

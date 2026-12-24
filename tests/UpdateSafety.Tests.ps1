@@ -160,6 +160,24 @@ Describe 'Owned update cache reset' {
         $state.Calls.Count | Should -Be 0
     }
 
+    It 'continues the cache reset when Windows Installer startup cannot be changed' {
+        $state.Modes.msiserver = 'demand'
+        Set-RescueCommand ResetSafety Set-CacheStartMode {
+            param($Name, $Mode)
+            if ($Name -eq 'msiserver') { return $false }
+            $script:State.Modes[$Name] = $Mode
+            return $true
+        }
+        Set-RescueCommand ResetSafety Rename-Item {
+            param($LiteralPath, $NewName)
+            Microsoft.PowerShell.Management\Rename-Item -LiteralPath $LiteralPath -NewName $NewName -ErrorAction Stop
+        }
+        & (Get-Module ResetSafety) { param($Path) Invoke-UpdateCacheReset $Path } $script:win
+        $state.Modes.msiserver | Should -Be 'demand'
+        $state.Modes.bits | Should -Be 'demand'
+        @(Get-ChildItem $win -Recurse -Filter '*.old_*').Count | Should -Be 2
+    }
+
     It 'undoes a partially acquired startup guard before touching caches' {
         Set-RescueCommand ResetSafety Set-CacheStartMode {
             param($Name,$Mode)
@@ -360,6 +378,36 @@ function Start-Process {
         $stub = 'function winget.exe { "mock output"; $global:LASTEXITCODE = -1978335189 }'
         Invoke-StubbedPowerShell ('$env:WINGET_LOG="winget.log"', $stub, $body -join "`n") | Should -Be -1978335189
         Invoke-StubbedPowerShell ('$env:WINGET_LOG="absent\winget.log"', $stub, $body -join "`n") | Should -Be 1
+    }
+
+    It 'maps a Store family name to the WinGet package id' {
+        & (Get-Module StoreSafety) { Get-StorePackageIdFromFamily -PackageFamilyName 'Microsoft.Winget.Source_8wekyb3d8bbwe' } |
+            Should -Be 'Microsoft.Winget.Source'
+        & (Get-Module StoreSafety) { Get-StorePackageIdFromFamily -PackageFamilyName 'Other.Package' } |
+            Should -Be 'Other.Package'
+    }
+
+    It 'matches only the requested Store family in a WinGet listing' {
+        $family = 'Microsoft.Winget.Source_8wekyb3d8bbwe'
+        $id = 'Microsoft.Winget.Source'
+        & (Get-Module StoreSafety) {
+            param($Family, $Id)
+            Test-WinGetPackageMatchesFamily -Package ([pscustomobject]@{ Id = 'MSIX\Microsoft.Winget.Source_2026.1224.1003.56_neutral__8wekyb3d8bbwe' }) -PackageFamilyName $Family -PackageId $Id
+        } $family $id | Should -BeTrue
+        & (Get-Module StoreSafety) {
+            param($Family, $Id)
+            Test-WinGetPackageMatchesFamily -Package ([pscustomobject]@{ Id = 'ARP\User\X64\Microsoft.WindowsAppRuntime.2_Microsoft.Winget.Source_8wekyb3d8bbwe' }) -PackageFamilyName $Family -PackageId $Id
+        } $family $id | Should -BeFalse
+    }
+
+    It 'treats a current WinGet listing as a recovered Store package' {
+        Set-RescueCommand StoreSafety Import-WinGetClient { }
+        Set-RescueCommand StoreSafety Get-WinGetPackage {
+            [pscustomobject]@{ Id = 'Microsoft.Winget.Source'; Name = 'Windows Package Manager Source'; IsUpdateAvailable = $false }
+        }
+        Set-RescueCommand StoreSafety Update-WinGetPackage { throw 'current packages must not be installed again' }
+        & (Get-Module StoreSafety) { Update-OneStorePackageViaWinGet -PackageFamilyName 'Microsoft.Winget.Source_8wekyb3d8bbwe' } |
+            Should -BeTrue
     }
 
     It 'does not retry a partially attempted or canceled WinRT operation' {

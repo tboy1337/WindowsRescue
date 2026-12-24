@@ -653,7 +653,7 @@ exit /b 0
 
 rem  call :info "message"   - prints a message and appends it to the log
 :info
-echo(%~1&rem a >
+echo.%~1
 >>"%LOGFILE%" echo [%TIME: =0%] %~1
 exit /b 0
 
@@ -739,7 +739,7 @@ exit /b 0
 
 rem  Appends one line to the diskpart script.
 :dp_add
->>"%DP_SCRIPT%" echo(%~1
+>>"%DP_SCRIPT%" echo.%~1
 if errorlevel 1 set "DP_BAD=1"
 exit /b 0
 
@@ -1673,6 +1673,8 @@ exit /b 0
 
 rem Subroutine :dw_tries_left. Returns 1 when the Windows pick list has been rejected too often.
 :dw_tries_left
+rem Numeric GTR cannot be quoted without turning the comparison into a string compare.
+rem LINT:IGNORE W021
 if %DW_TRIES% GTR %PROMPT_TRY_LIMIT% (
     echo Too many invalid entries.
     exit /b 1
@@ -1681,6 +1683,8 @@ exit /b 0
 
 rem Subroutine :ew_tries_left. Returns 1 when the no-Windows rescan has repeated too often.
 :ew_tries_left
+rem Numeric GTR cannot be quoted without turning the comparison into a string compare.
+rem LINT:IGNORE W021
 if %EW_TRIES% GTR %PROMPT_TRY_LIMIT% (
     echo Stopped rescanning because no Windows installation appeared.
     exit /b 1
@@ -1689,12 +1693,16 @@ exit /b 0
 
 rem Subroutine :fs_tries_left. Returns 1 when the DISM media rescan has repeated too often.
 :fs_tries_left
-if %FS_TRIES% GTR %PROMPT_TRY_LIMIT% exit /b 1
+rem Numeric GTR cannot be quoted without turning the comparison into a string compare.
+rem LINT:IGNORE W021
+if !FS_TRIES! GTR !PROMPT_TRY_LIMIT! exit /b 1
 exit /b 0
 
 rem Subroutine :menu_visits_left. Returns 1 when the menu has been repeated too many times.
 :menu_visits_left
-if %MENU_VISITS% GTR %MENU_VISIT_LIMIT% exit /b 1
+rem Numeric GTR cannot be quoted without turning the comparison into a string compare.
+rem LINT:IGNORE W021
+if !MENU_VISITS! GTR !MENU_VISIT_LIMIT! exit /b 1
 exit /b 0
 
 rem ============================================================================

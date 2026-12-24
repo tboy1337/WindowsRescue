@@ -48,8 +48,7 @@ On Linux or WSL, run `bash tests/repair_ubuntu_tests.sh` for the isolated Ubuntu
 | `reset_tcpip.cmd`, `reset_winsock.cmd` | Reset the TCP/IP stack or the Winsock catalog after a confirmation. The reset is used after you restart. The script does not restart for you. |
 | `reset_firewall.cmd` | Restores the default firewall policy and rules after a confirmation, then turns every profile on. Custom rules are removed. |
 | `reset_windows_update.cmd` | Stops running update services and renames their caches. It preserves unrelated BITS jobs and attempts to restore the prior service state. On failure it retains backups rather than overwriting replacement caches. |
-| `free_space_quick.cmd` | Runs Disk Cleanup `/verylowdisk` and `/autoclean`. |
-| `free_space_mid.cmd`, `free_space_max.cmd` | Run a temporary Disk Cleanup profile across drives. Max also removes eligible contents of default user and Windows Temp directories, skipping reparse points and preserving the roots. |
+| `free_space_quick.cmd`, `free_space_mid.cmd`, `free_space_max.cmd` | Run a temporary Disk Cleanup profile across drives. Handlers that hang inside Disk Cleanup are skipped, and the same caches are removed directly. Default user and Windows Temp directories are cleaned while skipping reparse points and preserving the roots. |
 | `repair_windows.cmd` | Runs DISM and SFC. Component cleanup removes superseded updates so they cannot be uninstalled. |
 | `optimize_windows.cmd` | Applies performance tweaks and can undo them with `/undo`. Optional switches are `/mouse`, `/cpu`, `/sysmain`, `/tdr`, and `/all`. |
 

@@ -39,6 +39,8 @@ set "WR_RUN=%LOGDIR%\winget_%STAMP%_%RANDOM%"
 md "%WR_RUN%" 2>nul && goto :log_owned
 if not exist "%WR_RUN%\" exit /b 1
 set /a "WR_LOG_TRIES+=1"
+rem Numeric LSS cannot be quoted without turning the comparison into a string compare.
+rem LINT:IGNORE W021
 if %WR_LOG_TRIES% LSS 10 goto :reserve_log
 echo ERROR: Could not reserve a unique WinGet log directory.
 exit /b 1

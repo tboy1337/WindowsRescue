@@ -15,13 +15,19 @@ BeforeAll {
     }
     $script:fake = (New-Item -ItemType Directory -Path (Join-Path $TestDrive 'fake Windows')).FullName
     $null = New-Item -Type Directory -Path "$fake\System32", "$fake\Logs"
+    Copy-Item -LiteralPath (Join-Path ([Environment]::SystemDirectory) 'findstr.exe') -Destination (Join-Path "$fake\System32" 'findstr.exe')
     $script:runner = Join-Path $fake 'fixture.cmd'
     [IO.File]::WriteAllLines($runner, @('@echo off', '>>"%TRACE%" echo %*', 'if /i "%1"=="choice" exit /b %VOTE%',
-            'if /i "%1"=="ipconfig" exit /b %NATIVE_RC%', 'if /i "%1"=="netsh" exit /b %NATIVE_RC%',
-            'if /i "%1"=="powershell" exit /b %NATIVE_RC%', 'exit /b 0'))
+            'if /i "%1"=="ipconfig" exit /b %NATIVE_RC%',
+            'if /i "%1"=="netsh" goto :netsh',
+            'if /i "%1"=="powershell" exit /b %NATIVE_RC%', 'exit /b 0',
+            ':netsh',
+            'if /i "%NETSH_MODE%"=="restart" echo Restart the computer to complete this action.',
+            'if /i "%NETSH_MODE%"=="denied" echo Access is denied.',
+            'exit /b %NATIVE_RC%'))
 
     function Invoke-ServiceBatch {
-        param([string]$Name, [string]$Vote = '1', [int]$Code = 0, [string]$Options = '', [switch]$Extract)
+        param([string]$Name, [string]$Vote = '1', [int]$Code = 0, [string]$Options = '', [string]$NetshMode = '', [switch]$Extract)
         $text = [IO.File]::ReadAllText((Join-Path $root "$Name.cmd"))
         if ($Extract) {
             # Validate the reachable path, then run the original writer unmodified.
@@ -29,7 +35,7 @@ BeforeAll {
         }
         else {
             $split = $text -split '(?m)^:write_ps1\r?$', 2
-            $split[0] = $split[0] -replace '(?im)^(\s*)"%SystemRoot%\\System32\\(?:WindowsPowerShell\\v1\.0\\)?([a-z0-9]+)\.exe"', '$1call "%FIXTURE%" $2'
+            $split[0] = $split[0] -replace '(?im)^(\s*)"%SystemRoot%\\System32\\(?:WindowsPowerShell\\v1\.0\\)?(?!findstr\.exe)([a-z0-9]+)\.exe"', '$1call "%FIXTURE%" $2'
             $text = $split -join ':write_ps1'
             if ($text -match '(?im)^(?!echo\()(?:\s*(?:netsh|ipconfig|fltmc|powershell|net|choice)(?:\.exe)?\s)') {
                 throw 'Unstubbed system command in fixture.'
@@ -55,6 +61,7 @@ BeforeAll {
             $e['TRACE'] = $trace
             $e['VOTE'] = $Vote
             $e['NATIVE_RC'] = [string]$Code
+            $e['NETSH_MODE'] = $NetshMode
             $e['ERRORLEVEL'] = '99'
             $e.Remove('WINDOWSRESCUE_EXTRACT')
             if ($Extract) { $e['WINDOWSRESCUE_EXTRACT'] = $dest }
@@ -131,6 +138,11 @@ BeforeAll {
                 $err.Data['CertutilExitCode'] = $State.KeyError
                 throw $err
             }
+            if ($State.AlgUnsupported -and $Arguments -contains '-verifyCTL') {
+                $err = [InvalidOperationException]::new('Invalid algorithm specified.')
+                $err.Data['CertutilExitCode'] = -2146893816
+                throw $err
+            }
             if ($State.CertError -and $Arguments -contains $State.CertError) { throw 'Fixture certutil failure' }
         }
         function Update-EffectiveTrustList { param($List) if ($State.Stale -eq $List) { throw "Stale $List" } }
@@ -192,10 +204,43 @@ Describe 'Standalone repair dispatch' {
             $r.Code | Should -Be ([int]($vote -ne 2))
         }
         $r = Invoke-ServiceBatch $_ -Code 23
-        $r.Code | Should -Be 23
+        if ($_ -eq 'reset_tcpip') {
+            $r.Code | Should -Be 1
+            $r.Calls | Should -Match 'powershell'
+        }
+        else {
+            $r.Code | Should -Be 23
+        }
         $r.Calls | Should -Match 'netsh .*reset'
         $r.Calls | Should -Not -Match 'allprofiles state on'
-        (Invoke-ServiceBatch $_).Code | Should -Be 0
+        $ok = Invoke-ServiceBatch $_
+        $ok.Code | Should -Be 0
+        if ($_ -eq 'reset_tcpip') { $ok.Calls | Should -Not -Match 'powershell' }
+    }
+    It 'treats a completed TCP/IP reset as success when netsh returns 1' {
+        $r = Invoke-ServiceBatch reset_tcpip -Code 1 -NetshMode restart
+        $r.Code | Should -Be 0 -Because $r.Output
+        $r.Calls | Should -Match 'netsh .*reset'
+        $r.Calls | Should -Not -Match 'powershell'
+        $r.Output | Should -Match 'Restart the computer to complete this action.'
+    }
+    It 'repairs NSI permissions when TCP/IP reset is denied' {
+        $r = Invoke-ServiceBatch reset_tcpip -Code 1 -NetshMode denied
+        $r.Code | Should -Be 1 -Because $r.Output
+        $r.Calls | Should -Match 'powershell'
+        $r.Output | Should -Match 'Access is denied'
+    }
+    It 'repairs NSI reset keys without granting Everyone' {
+        $text = [IO.File]::ReadAllText((Join-Path $root 'ps\Repair-NsiResetAcl.ps1'))
+        $text | Should -Match 'BUILTIN\\Administrators'
+        $text | Should -Match 'NT AUTHORITY\\SYSTEM'
+        $text | Should -Not -Match 'Everyone'
+        $text | Should -Match 'FullControl'
+        $text | Should -Match 'OpenSubKey'
+        $text | Should -Match 'GetAccessControl'
+        $text | Should -Match 'SetAccessControl'
+        $text | Should -Not -Match 'Get-Acl'
+        $text | Should -Not -Match 'Set-Acl'
     }
     It 'returns ipconfig status from the DNS-only wrapper' {
         $r = Invoke-ServiceBatch flush_dns -Code 19
@@ -206,7 +251,7 @@ Describe 'Standalone repair dispatch' {
 
 Describe 'Service and certificate repair decisions' {
     BeforeEach {
-        $script:state = @{ Trace = (New-Object 'Collections.Generic.List[string]'); Status = 'Running'; StartType = 'Manual'; Firewall = 'True'; RealTime = $false }
+        $script:state = @{ Trace = (New-Object 'Collections.Generic.List[string]'); Status = 'Running'; StartType = 'Manual'; Firewall = 'True'; RealTime = $false; AlgUnsupported = $false }
     }
     It 'starts DNS before flushing, rejecting ambiguous adapter selectors and skipping static or disconnected adapters' {
         $state.Status = 'Stopped'
@@ -363,6 +408,12 @@ Describe 'Service and certificate repair decisions' {
         $state.CleanupDenied = $true
         (Invoke-ServiceBody repair_certificates $state) | Should -Be 1
         ($state.Trace -join ' ') | Should -Match 'Could not remove scratch folder'
+    }
+    It 'warns and continues when CTL verification reports an unsupported algorithm' {
+        $state.AlgUnsupported = $true
+        (Invoke-ServiceBody repair_certificates $state) | Should -Be 0
+        ($state.Trace -join ' ') | Should -Match 'unsupported algorithm'
+        ($state.Trace -join ' ') | Should -Match 'Certificate repair finished'
     }
     It 'separates cached CTL validity, fresh download status and effective cache currency' {
         $state.FreshFailed = $true

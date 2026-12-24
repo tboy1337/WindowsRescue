@@ -321,6 +321,75 @@ Describe 'Optimizer rollback and preflight' {
             Should -Throw '*InterfaceGuid*'
     }
 
+    It 'creates a restore point after enabling System Restore' {
+        $sequence = & $script:Tuning {
+            $script:restoreSeq = 1
+            function script:Get-ComputerRestorePoint {
+                if ($script:restoreSeq -le 0) { return @() }
+                [pscustomobject]@{ SequenceNumber = $script:restoreSeq }
+            }
+            function script:Enable-ComputerRestore { param($Drive) $null = $Drive }
+            function script:Checkpoint-Computer {
+                param($Description, $RestorePointType)
+                $null = $Description, $RestorePointType
+                $script:restoreSeq = 2
+            }
+            New-TweakRestorePoint
+        }
+        $sequence | Should -Be 2
+    }
+
+    It 'retries the checkpoint after enabling System Restore' {
+        $sequence = & $script:Tuning {
+            $script:restoreSeq = 0
+            $script:checkpointCalls = 0
+            function script:Get-ComputerRestorePoint {
+                if ($script:restoreSeq -le 0) { return @() }
+                [pscustomobject]@{ SequenceNumber = $script:restoreSeq }
+            }
+            function script:Enable-ComputerRestore { param($Drive) $null = $Drive }
+            function script:Checkpoint-Computer {
+                param($Description, $RestorePointType)
+                $null = $Description, $RestorePointType
+                $script:checkpointCalls++
+                if ($script:checkpointCalls -eq 1) { throw 'service cannot be started' }
+                $script:restoreSeq = 4
+            }
+            New-TweakRestorePoint
+        }
+        $sequence | Should -Be 4
+    }
+
+    It 'reuses an existing restore point when Windows records no new checkpoint' {
+        $sequence = & $script:Tuning {
+            function script:Get-ComputerRestorePoint {
+                [pscustomobject]@{ SequenceNumber = 7 }
+            }
+            function script:Enable-ComputerRestore { param($Drive) $null = $Drive }
+            function script:Checkpoint-Computer {
+                param($Description, $RestorePointType)
+                $null = $Description, $RestorePointType
+            }
+            New-TweakRestorePoint
+        }
+        $sequence | Should -Be 7
+    }
+
+    It 'throws when System Restore cannot record any restore point' {
+        {
+            & $script:Tuning {
+                function script:Get-ComputerRestorePoint { return @() }
+                function script:Enable-ComputerRestore { param($Drive) $null = $Drive }
+                function script:Checkpoint-Computer {
+                    param($Description, $RestorePointType)
+                    $null = $Description, $RestorePointType
+                    throw 'service cannot be started'
+                }
+                New-TweakRestorePoint
+            }
+        } | Should -Throw '*service cannot be started*'
+    }
+
     It 'returns the elevated child exit code to the unelevated caller' {
         & $script:Tuning {
             $script:CommandOptions = '/nopause'

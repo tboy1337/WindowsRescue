@@ -127,6 +127,8 @@ exit /b 1
 set "BUILD="
 for /f "tokens=3 delims= " %%B in ('reg query "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion" /v CurrentBuildNumber 2^>nul ^| findstr /i "CurrentBuildNumber"') do set "BUILD=%%B"
 if not defined BUILD goto :err_os
+rem Numeric LSS cannot be quoted without turning the comparison into a string compare.
+rem LINT:IGNORE W021
 if %BUILD% LSS %MIN_BUILD% goto :err_os
 
 :build_done
@@ -457,6 +459,8 @@ call :report %errorlevel% "RemoteRegistry is disabled and stopped" "Could not di
 rem ---------------------------------------------------------------------------
 rem  Summary
 rem ---------------------------------------------------------------------------
+rem Numeric GTR cannot be quoted without turning the comparison into a string compare.
+rem LINT:IGNORE W021
 if %WARN_COUNT% GTR 0 set "EXITCODE=2"
 call :log "+=====================+"
 call :log "+ Hardening Complete! +"

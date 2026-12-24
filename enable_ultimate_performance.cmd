@@ -31,11 +31,16 @@ echo WARNING: Ultimate Performance turns off power saving. On a laptop it drains
 set "RC=%errorlevel%"
 if "%RC%"=="2" echo A battery was detected. Switch back to Balanced when you are on battery power.
 if not "%RC%"=="2" if not "%RC%"=="0" exit /b 1
-set "GUID=e9a42b02-d5df-448d-aa00-03f14749eb61"
+set "TEMPLATE=e9a42b02-d5df-448d-aa00-03f14749eb61"
+set "GUID=%TEMPLATE%"
 set "POWERCFG=%SystemRoot%\System32\powercfg.exe"
-"%POWERCFG%" /query "%GUID%" >nul 2>&1
-if not errorlevel 1 goto :activate
-set "TEMPLATE=%GUID%"
+rem The hidden template can be queried even when this PC cannot activate that GUID.
+"%POWERCFG%" /query "%TEMPLATE%" >nul 2>&1
+if errorlevel 1 goto :owned_plan
+"%POWERCFG%" /setactive "%TEMPLATE%" >nul 2>&1
+if not errorlevel 1 goto :activated
+
+:owned_plan
 set "GUID=70e122f8-c99c-49dd-a724-a27388965d46"
 set "SCHEME_TAG=WindowsRescue-Ultimate-Performance-v1"
 "%POWERCFG%" /query "%GUID%" >nul 2>&1
@@ -65,5 +70,7 @@ if not "%RC%"=="0" (
     echo ERROR: Could not activate Ultimate Performance. Exit code %RC%.
     exit /b %RC%
 )
+
+:activated
 echo Ultimate Performance is active. Scheme "%GUID%".
 exit /b 0

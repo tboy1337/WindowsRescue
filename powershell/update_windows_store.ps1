@@ -73,6 +73,89 @@ function Update-StoreApp {
     }
 }
 
+function Import-WinGetClient {
+    [CmdletBinding()]
+    param()
+    $winGetModule = Get-Module -ListAvailable -Name 'Microsoft.WinGet.Client' -ErrorAction SilentlyContinue
+    if (-not $winGetModule) {
+        Write-Host 'Installing Microsoft.WinGet.Client module...' -ForegroundColor Gray
+        Install-Module -Name Microsoft.WinGet.Client -Repository PSGallery -Force -AllowClobber -Scope CurrentUser -ErrorAction Stop
+    }
+    else {
+        Write-Host 'Microsoft.WinGet.Client module found, importing...' -ForegroundColor Gray
+    }
+    Import-Module -Name Microsoft.WinGet.Client -ErrorAction Stop
+}
+
+function Get-StorePackageIdFromFamily {
+    [CmdletBinding()]
+    [OutputType([string])]
+    param([Parameter(Mandatory)][string]$PackageFamilyName)
+    $publisherSuffix = '_8wekyb3d8bbwe'
+    if ($PackageFamilyName.EndsWith($publisherSuffix, [StringComparison]::OrdinalIgnoreCase)) {
+        return $PackageFamilyName.Substring(0, $PackageFamilyName.Length - $publisherSuffix.Length)
+    }
+    return $PackageFamilyName
+}
+
+function Test-WinGetPackageMatchesFamily {
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param(
+        [Parameter(Mandatory)]$Package,
+        [Parameter(Mandatory)][string]$PackageFamilyName,
+        [Parameter(Mandatory)][string]$PackageId
+    )
+    $id = [string]$Package.Id
+    if ([string]::IsNullOrWhiteSpace($id)) { return $false }
+    if ($id -eq $PackageId -or $id -eq $PackageFamilyName) { return $true }
+    if (-not $id.StartsWith('MSIX\', [StringComparison]::OrdinalIgnoreCase)) { return $false }
+    $rest = $id.Substring(5)
+    if ($rest.Equals($PackageFamilyName, [StringComparison]::OrdinalIgnoreCase)) { return $true }
+    if ($rest.StartsWith($PackageFamilyName + '_', [StringComparison]::OrdinalIgnoreCase)) { return $true }
+    if ($rest.StartsWith($PackageId + '_', [StringComparison]::OrdinalIgnoreCase)) { return $true }
+    return $false
+}
+
+function Update-OneStorePackageViaWinGet {
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param([Parameter(Mandatory)][string]$PackageFamilyName)
+    try {
+        Import-WinGetClient
+        $packageId = Get-StorePackageIdFromFamily -PackageFamilyName $PackageFamilyName
+        Write-Host ("  Trying WinGet for {0} ({1})" -f $PackageFamilyName, $packageId) -ForegroundColor Gray
+        $packages = @(Get-WinGetPackage -Source msstore -ErrorAction Stop | Where-Object {
+                Test-WinGetPackageMatchesFamily -Package $_ -PackageFamilyName $PackageFamilyName -PackageId $packageId
+            })
+        if ($packages.Count -eq 0) {
+            Write-Host ("  WinGet did not list {0}" -f $PackageFamilyName) -ForegroundColor Yellow
+            return $false
+        }
+        foreach ($package in $packages) {
+            if (-not $package.IsUpdateAvailable) {
+                Write-Host ("  WinGet reports {0} is current" -f $package.Name) -ForegroundColor Green
+                continue
+            }
+            Write-Host ("  Updating {0} with WinGet" -f $package.Name) -ForegroundColor Gray
+            $result = Update-WinGetPackage -PSCatalogPackage $package -ErrorAction Stop
+            if ($result.Status -match 'Cancel') {
+                throw [OperationCanceledException]::new("Canceled: $($package.Name)")
+            }
+            if ($result.Status -ne 'Ok') {
+                throw "Install status: $($result.Status); installer code: $($result.InstallerErrorCode)"
+            }
+            Write-Host ("  Updated {0} with WinGet" -f $package.Name) -ForegroundColor Green
+        }
+        return $true
+    }
+    catch [OperationCanceledException] { throw }
+    catch {
+        Write-Host ("  WinGet fallback failed for {0}: {1}" -f $PackageFamilyName, $_.Exception.Message) -ForegroundColor Yellow
+        return $false
+    }
+}
+
 # Function to update Store apps using modern WinGet approach
 function Update-StoreAppViaWinGet {
     [CmdletBinding(SupportsShouldProcess)]
@@ -85,17 +168,7 @@ function Update-StoreAppViaWinGet {
     Write-Host "Updating Store apps with WinGet. The package manager is not repaired or replaced." -ForegroundColor Gray
 
     try {
-        # Check if Microsoft.WinGet.Client module is available
-        $WinGetModule = Get-Module -ListAvailable -Name "Microsoft.WinGet.Client" -ErrorAction SilentlyContinue
-
-        if (-not $WinGetModule) {
-            Write-Host "Installing Microsoft.WinGet.Client module..." -ForegroundColor Gray
-            Install-Module -Name Microsoft.WinGet.Client -Repository PSGallery -Force -AllowClobber -Scope CurrentUser -ErrorAction Stop
-            Import-Module -Name Microsoft.WinGet.Client -ErrorAction Stop
-        } else {
-            Write-Host "Microsoft.WinGet.Client module found, importing..." -ForegroundColor Gray
-            Import-Module -Name Microsoft.WinGet.Client -ErrorAction Stop
-        }
+        Import-WinGetClient
 
         # Update Store apps via WinGet
         Write-Host "Updating Microsoft Store apps via WinGet..." -ForegroundColor Gray
@@ -267,6 +340,11 @@ function Update-StoreAppViaWinRT {
                     return $false
                 }
                 Write-Host "  Unexpected error: $($cause.Message)" -ForegroundColor Yellow
+                # A missing Store file can still be updated by WinGet when no install item was queued.
+                if ($null -eq $updateResult -and (Update-OneStorePackageViaWinGet -PackageFamilyName $app)) {
+                    Write-Host "  WinGet recovered the failed WinRT request for $app" -ForegroundColor Green
+                    continue
+                }
                 $ErrorCount++
             }
         }
