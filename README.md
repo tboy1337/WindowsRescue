@@ -101,6 +101,6 @@ On Linux or WSL, run `bash tests/repair_ubuntu_tests.sh` for the isolated Ubuntu
 | `Misc\get_system_info.cmd` | Writes one system report next to the script. Memory type comes from the SMBIOS field. `dxdiag` runs once. |
 | `Misc\WiFiPasswords.cmd` | Requires interactive confirmation before displaying saved Wi-Fi keys. Do not use in a recorded or shared console. |
 | `Misc\print_queue_viewer.cmd` | Interactive print-queue menu. |
-| `Misc\tts.cmd` | Speaks the text in the `TTS_MESSAGE` environment variable. |
+| `Misc\tts.cmd` | Speaks the text given as arguments, for example `Misc\tts.cmd "Hello there, I am a machine."`. If no arguments are given, it prompts for the text. |
 | `Misc\enable_long_paths.cmd` | Enables long file paths for the system. |
 | `Misc\repair_ubuntu.sh` | Debian/Ubuntu checks and optional repairs. `--dry-run` skips mutations, does not need root, and does not create a persistent log unless requested. |

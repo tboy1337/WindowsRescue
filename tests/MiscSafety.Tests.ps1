@@ -199,8 +199,8 @@ Describe 'Print queue target and cancellation' {
 Describe 'Speech payload with fake synthesizer' {
     BeforeAll {
         $script:Speech = [IO.File]::ReadAllText((Join-Path $script:Root 'ps\Invoke-SpeechMessage.ps1')).TrimEnd()
-        $wrapper = [IO.File]::ReadAllText((Join-Path $script:Misc 'tts.cmd'))
-        $script:Inline = [regex]::Match($wrapper,'(?m)-Command "([^\r\n]+)"').Groups[1].Value
+        $script:Wrapper = [IO.File]::ReadAllText((Join-Path $script:Misc 'tts.cmd'))
+        $script:Inline = [regex]::Match($script:Wrapper,'(?m)-Command "([^\r\n]+)"').Groups[1].Value
         if (-not ('MiscSpeechFixture' -as [type])) {
             Add-Type 'public class MiscSpeechFixture : System.IDisposable { public static string Text; public static bool Disposed; public void Speak(string message) { Text = message; if(message == "fail") throw new System.Exception("fixture failure"); } public void Dispose() { Disposed = true; } }'
         }
@@ -208,14 +208,35 @@ Describe 'Speech payload with fake synthesizer' {
     }
     BeforeEach {
         $script:Previous = $env:TTS_MESSAGE
+        [MiscSpeechFixture]::Text = $null
         [MiscSpeechFixture]::Disposed = $false
     }
     AfterEach { $env:TTS_MESSAGE = $script:Previous }
     It 'uses the same payload and speaks the environment value literally' {
         $script:Inline | Should -BeExactly $script:Speech
         $env:TTS_MESSAGE = 'fixture & (test) "ok" ! % |'
+        function Read-Host { throw 'Read-Host should not run when the message is already set.' }
         & $script:FakeSpeech
         [MiscSpeechFixture]::Text | Should -BeExactly $env:TTS_MESSAGE
+        [MiscSpeechFixture]::Disposed | Should -BeTrue
+    }
+    It 'strips one wrapping quote pair copied from command-line arguments' {
+        $quote = [string][char]34
+        $env:TTS_MESSAGE = $quote + 'Hello there, I am a machine.' + $quote
+        function Read-Host { throw 'Read-Host should not run when the message is already set.' }
+        & $script:FakeSpeech
+        [MiscSpeechFixture]::Text | Should -BeExactly 'Hello there, I am a machine.'
+        [MiscSpeechFixture]::Disposed | Should -BeTrue
+    }
+    It 'prompts when the internal transport is empty and speaks the typed text' {
+        $env:TTS_MESSAGE = ''
+        function Read-Host {
+            param($Prompt)
+            $Prompt | Should -BeExactly 'Text to speak'
+            return 'typed from prompt'
+        }
+        & $script:FakeSpeech
+        [MiscSpeechFixture]::Text | Should -BeExactly 'typed from prompt'
         [MiscSpeechFixture]::Disposed | Should -BeTrue
     }
     It 'propagates failure and disposes the synthesizer' {
@@ -225,7 +246,17 @@ Describe 'Speech payload with fake synthesizer' {
     }
     It 'rejects empty or blank input before accessing audio' {
         $env:TTS_MESSAGE = '  '
-        { & $script:FakeSpeech } | Should -Throw '*TTS_MESSAGE*'
+        function Read-Host { return '  ' }
+        { & $script:FakeSpeech } | Should -Throw '*text to speak*'
         [MiscSpeechFixture]::Disposed | Should -BeFalse
+        [MiscSpeechFixture]::Text | Should -BeNullOrEmpty
+    }
+    It 'copies arguments into the internal transport without putting them on the PowerShell command line' {
+        $script:Wrapper | Should -Match 'set "TTS_MESSAGE="'
+        $script:Wrapper | Should -Match 'set "TTS_MESSAGE=%\*"'
+        $script:Wrapper | Should -Not -Match 'if not defined TTS_MESSAGE'
+        $script:Wrapper | Should -Not -Match '-NonInteractive'
+        $script:Wrapper | Should -Match '(?m)-Command "[^"\r\n]+"\r?$'
+        $script:Wrapper | Should -Not -Match '(?m)-Command "[^"\r\n]+"[ \t]+\S'
     }
 }

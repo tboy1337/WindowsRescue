@@ -817,7 +817,7 @@ function Start-Process {
         [System.IO.File]::ReadAllText($log) | Should -Match 'package upgraded'
     }
 
-    It 'passes TTS_MESSAGE to Speak' {
+    It 'speaks the internal environment transport value' {
         if (-not ('RescueSpeechProbe' -as [type])) {
             Add-Type -TypeDefinition @'
 public class RescueSpeechProbe {
