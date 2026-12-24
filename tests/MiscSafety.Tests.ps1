@@ -73,6 +73,26 @@ Describe 'System report privacy and publication' {
     }
 }
 
+Describe 'Generated system report ignore rule' {
+    It 'ignores SystemInfo reports and leaves the launcher visible to Git' {
+        $git = Get-Command git -ErrorAction Stop
+        $ignoreFile = Join-Path $script:Root '.gitignore'
+        [IO.File]::Exists($ignoreFile) | Should -BeTrue
+        Push-Location $script:Root
+        try {
+            & $git.Source check-ignore --no-index -q -- 'Misc/SystemInfo_20261224-124502_24524_226.txt'
+            $LASTEXITCODE | Should -Be 0
+            & $git.Source check-ignore --no-index -q -- 'SystemInfo_report.txt'
+            $LASTEXITCODE | Should -Be 0
+            & $git.Source check-ignore --no-index -q -- 'Misc/get_system_info.cmd'
+            $LASTEXITCODE | Should -Be 1
+        }
+        finally {
+            Pop-Location
+        }
+    }
+}
+
 Describe 'Embedded miscellaneous helper extraction' {
     It 'extracts <Name> byte-for-byte without executing it' -ForEach @(
         @{Name='get_system_info'}, @{Name='WiFiPasswords'}, @{Name='print_queue_viewer'}
