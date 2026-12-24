@@ -43,6 +43,32 @@ function Write-HardenReport {
     Write-HardenLog ('[WARNING] {0} (exit code {1})' -f $Failure, $Code)
 }
 
+function Convert-HardenStepOutput {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)]
+        [AllowEmptyCollection()]
+        [object[]]$Output
+    )
+
+    $items = @($Output)
+    if ($items.Count -eq 0) {
+        throw 'Hardening step returned no status code'
+    }
+    for ($i = 0; $i -lt ($items.Count - 1); $i++) {
+        $text = [string]$items[$i]
+        if (-not [string]::IsNullOrWhiteSpace($text)) {
+            Write-HardenLog $text
+        }
+    }
+    $codeText = [string]$items[$items.Count - 1]
+    $parsed = 0
+    if (-not [int]::TryParse($codeText, [ref]$parsed)) {
+        throw ('Hardening step returned a non-numeric status: {0}' -f $codeText)
+    }
+    return $parsed
+}
+
 function Add-HardenSkip {
     param([Parameter(Mandatory)][string]$Description)
     $script:SkipCount++
@@ -353,7 +379,7 @@ function Set-HardenRegistryValue {
     $env:WR_REG_NAME = $Name
     $env:WR_REG_TYPE = $Type
     $env:WR_REG_DATA = $Data
-    $backup = Save-HardenRegistryValue
+    $backup = Convert-HardenStepOutput -Output @(Save-HardenRegistryValue)
     if ($backup -eq 3) {
         Add-HardenSkip ($Name + ' already set')
         return
@@ -438,7 +464,7 @@ function Invoke-WindowsHardening {
         }
     }
 
-    $capture = Save-HardenPowerShellState
+    $capture = Convert-HardenStepOutput -Output @(Save-HardenPowerShellState)
     if ($capture -ne 0) {
         Write-HardenReport -Code 1 -Failure 'Some PowerShell state could not be captured; affected changes withheld'
     }
@@ -459,7 +485,7 @@ function Invoke-WindowsHardening {
     }
     else {
         Write-HardenLog '[*] Creating system restore point...'
-        $restore = New-HardenRestorePoint
+        $restore = Convert-HardenStepOutput -Output @(New-HardenRestorePoint)
         if ($restore -eq 0) {
             Write-HardenReport -Code 0 -Success 'System restore point created'
         }
@@ -506,7 +532,7 @@ function Invoke-WindowsHardening {
     else {
         Write-HardenLog '[*] Configuring Windows Defender...'
         $env:WR_DEFENDER_CAPTURE = Join-Path $script:BackupDir 'Get-MpPreference.saved'
-        $defender = Set-HardenDefender
+        $defender = Convert-HardenStepOutput -Output @(Set-HardenDefender)
         if ($defender -eq 3) {
             Add-HardenSkip 'Microsoft Defender (engine disabled or passive because another antivirus is active)'
         }
@@ -523,7 +549,7 @@ function Invoke-WindowsHardening {
         $smbSaved = Join-Path $script:BackupDir 'Get-SmbServerConfiguration.saved'
         $smbCode = 1
         if (Test-Path -LiteralPath $smbSaved) {
-            $smbCode = Disable-HardenSmb1Server
+            $smbCode = Convert-HardenStepOutput -Output @(Disable-HardenSmb1Server)
         }
         if ($smbCode -eq 0) {
             Write-HardenReport -Code 0 -Success 'SMB1 server protocol disabled'
@@ -537,7 +563,7 @@ function Invoke-WindowsHardening {
         $featureSaved = Join-Path $script:BackupDir 'SMB1Protocol optional feature.saved'
         if (Test-Path -LiteralPath $featureSaved) {
             Write-HardenLog '[*] Checking the SMB1Protocol optional feature (this can take a minute)...'
-            $feature = Disable-HardenSmb1Feature
+            $feature = Convert-HardenStepOutput -Output @(Disable-HardenSmb1Feature)
             Write-HardenReport -Code $feature -Success 'SMB1 client feature checked (disabled if it was present)' -Failure 'Could not check or disable the SMB1Protocol optional feature (see log)'
         }
     }
@@ -567,7 +593,7 @@ function Invoke-WindowsHardening {
     }
     else {
         Write-HardenLog '[*] Disabling Guest account...'
-        $guest = Disable-HardenGuest
+        $guest = Convert-HardenStepOutput -Output @(Disable-HardenGuest)
         Write-HardenReport -Code $guest -Success 'Guest account disabled (or already disabled)' -Failure 'Failed to disable the Guest account (not supported on domain controllers)'
     }
 
@@ -584,7 +610,7 @@ function Invoke-WindowsHardening {
     }
     else {
         Write-HardenLog '[*] Disabling NetBIOS over TCP/IP...'
-        $netbios = Disable-HardenNetBt
+        $netbios = Convert-HardenStepOutput -Output @(Disable-HardenNetBt)
         Write-HardenReport -Code $netbios -Success 'NetBIOS over TCP/IP disabled on all interfaces (adapters added later keep their DHCP default)' -Failure 'Failed to disable NetBIOS on one or more adapters (see log)'
     }
 
@@ -593,7 +619,7 @@ function Invoke-WindowsHardening {
     }
     else {
         Write-HardenLog '[*] Disabling unnecessary services...'
-        $remote = Disable-HardenRemoteRegistry
+        $remote = Convert-HardenStepOutput -Output @(Disable-HardenRemoteRegistry)
         Write-HardenReport -Code $remote -Success 'RemoteRegistry is disabled and stopped' -Failure 'Could not disable and stop RemoteRegistry'
     }
 

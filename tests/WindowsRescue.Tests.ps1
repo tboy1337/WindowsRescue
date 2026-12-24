@@ -1009,6 +1009,39 @@ Describe 'Hardening command behavior' {
         $rejected = & (Get-Module RescueHarden) { Disable-HardenNetBt }
         @($rejected)[-1] | Should -Be 2
     }
+
+    It 'unwraps mixed hardening step output before treating it as an exit code' {
+        $code = @(
+            & (Get-Module RescueHarden) {
+                Convert-HardenStepOutput -Output @('Defender preferences verified', 0)
+            }
+        )[-1]
+        $code | Should -Be 0
+        $skip = @(
+            & (Get-Module RescueHarden) {
+                Convert-HardenStepOutput -Output @('Defender engine disabled or passive; skipping', 3)
+            }
+        )[-1]
+        $skip | Should -Be 3
+        $plain = @(
+            & (Get-Module RescueHarden) {
+                Convert-HardenStepOutput -Output 0
+            }
+        )[-1]
+        $plain | Should -Be 0
+
+        {
+            & (Get-Module RescueHarden) {
+                Write-HardenReport -Code @('Defender preferences verified', 0) -Success 'ok' -Failure 'fail'
+            }
+        } | Should -Throw
+
+        $payload = [IO.File]::ReadAllText((Join-Path $script:Root 'powershell\harden_windows.ps1'))
+        $payload | Should -Match 'Convert-HardenStepOutput -Output @\(Set-HardenDefender\)'
+        $payload | Should -Match 'Convert-HardenStepOutput -Output @\(Disable-HardenGuest\)'
+        $payload | Should -Match 'Convert-HardenStepOutput -Output @\(Disable-HardenSmb1Feature\)'
+        $payload | Should -Not -Match '\$defender = Set-HardenDefender\s*$'
+    }
 }
 
 Describe 'Safety guards' {

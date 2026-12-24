@@ -102,6 +102,11 @@
   {
     "code": "S003",
     "file": "harden_windows.cmd",
+    "text": "$defender = Convert-HardenStepOutput -Output @(Set-HardenDefender)"
+  },
+  {
+    "code": "S003",
+    "file": "harden_windows.cmd",
     "text": "Set-Acl -LiteralPath $Path -AclObject $acl"
   },
   {
