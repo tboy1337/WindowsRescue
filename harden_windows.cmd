@@ -27,6 +27,7 @@ setlocal EnableExtensions DisableDelayedExpansion
 
 rem Capture the script path before the working directory changes.
 set "SCRIPT_PATH=%~f0"
+set "WR_SELF=%~f0"
 set "ERRORLEVEL="
 set "SHOW_HELP="
 set "DRYRUN="
@@ -55,11 +56,6 @@ rem LINT:IGNORE W067
 set "PATH=%SystemRoot%\System32;%SystemRoot%"
 cd /d "%SystemRoot%\System32" >nul 2>&1
 if errorlevel 1 goto :err_cwd
-
-rem ---------------------------------------------------------------------------
-rem  A 32-bit host (some deployment tools) on 64-bit Windows would redirect the
-rem  registry and System32. Re-launch under the native 64-bit cmd.exe.
-rem ---------------------------------------------------------------------------
 
 rem ---------------------------------------------------------------------------
 rem  Arguments
@@ -99,6 +95,7 @@ if defined DRYRUN (
     for %%N in (RESTORE UPDATE FIREWALL UAC DEFENDER SMB NETWORK PSLOG GUEST LLMNR NETBIOS SERVICES) do if not defined SKIP_%%N echo Would run %%N
     exit /b 0
 )
+if defined WINDOWSRESCUE_EXTRACT goto :extract
 if not defined PROCESSOR_ARCHITEW6432 goto :arch_ok
 rem The outer quotes delimit the command string and the inner quotes protect the script path.
 "%SystemRoot%\Sysnative\cmd.exe" /d /c ""%SCRIPT_PATH%" %SCRIPT_ARGS%"
@@ -133,460 +130,56 @@ if %BUILD% LSS %MIN_BUILD% goto :err_os
 
 :build_done
 
-set "PS_EXE=%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe"
-if not exist "%PS_EXE%" goto :err_ps
+call :resolve_powershell
+if errorlevel 1 goto :err_ps
 
-rem ---------------------------------------------------------------------------
-rem  Log and backup folders. %SystemRoot%\Logs is writable by administrators
-rem  only, so a standard user cannot pre-create or hijack the folder (unlike
-rem  %ProgramData%). Access is then limited to SYSTEM and Administrators.
-rem ---------------------------------------------------------------------------
-set "STAMP="
-rem The doubled outer quotes survive the quote stripping that cmd /c applies inside FOR /F.
-for /f "usebackq delims=" %%T in (`""%PS_EXE%" -NoLogo -NoProfile -NonInteractive -Command "Get-Date -Format yyyyMMdd_HHmmss""`) do set "STAMP=%%T"
-if not defined STAMP set "STAMP=%RANDOM%%RANDOM%"
-
-set "LOGDIR=%SystemRoot%\Logs\WindowsHardening_%STAMP%_%RANDOM%_%RANDOM%"
-md "%LOGDIR%" || goto :err_logdir
-"%SystemRoot%\System32\icacls.exe" "%LOGDIR%" /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" >nul
+call :stage_payload
 if errorlevel 1 goto :err_logdir
-set "LOGFILE=%LOGDIR%\harden.log"
-set "BACKUP_DIR=%LOGDIR%\backup"
-set "PRIOR_FILE=%BACKUP_DIR%\prior_registry_values.jsonl"
-md "%BACKUP_DIR%" || goto :err_logdir
-type nul >"%LOGFILE%" || goto :err_logdir
-
-call :log "+===================================+"
-set "WR_ARG_1=+ Windows Security Hardening Script +"
-call :log "%WR_ARG_1%"
-call :log "+===================================+"
-set "WR_ARG_2=[*] Version 2.0.0 started on %COMPUTERNAME%, OS build %BUILD%"
-call :log "%WR_ARG_2%"
-call :log "[*] Log file: %LOGFILE%"
-call :log "[*] Command-line arguments processed: %ARG_COUNT%"
-call :log "[*] Pre-change backup folder: %BACKUP_DIR%"
-
-rem ---------------------------------------------------------------------------
-rem  Pre-change state capture (firewall, service, Defender, SMB, accounts)
-rem ---------------------------------------------------------------------------
-call :log "[*] Capturing pre-change state..."
-if defined SKIP_FIREWALL goto :capture_services
-netsh advfirewall export "%BACKUP_DIR%\firewall_before.wfw" >>"%LOGFILE%" 2>&1
-if errorlevel 1 (
-    set "SKIP_FIREWALL=1"
-rem The report subroutine takes three arguments; spaces are inside message strings.
-    call :report 1 "" "Firewall backup failed; firewall changes withheld"
-)
-
-:capture_services
-if defined SKIP_SERVICES goto :capture_ps
-sc qc RemoteRegistry >"%BACKUP_DIR%\service_RemoteRegistry_before.txt" 2>&1
-if "%errorlevel%"=="%SERVICE_NOT_INSTALLED%" (
-    set "SKIP_SERVICES=1"
-    goto :capture_ps
-)
-if errorlevel 1 goto :service_backup_failed
-sc query RemoteRegistry >>"%BACKUP_DIR%\service_RemoteRegistry_before.txt" 2>&1
-if not errorlevel 1 goto :capture_ps
-
-:service_backup_failed
-set "SKIP_SERVICES=1"
-rem The report subroutine takes three arguments; spaces are inside message strings.
-call :report 1 "" "RemoteRegistry backup failed; service changes withheld"
-
-:capture_ps
-"%PS_EXE%" -NoLogo -NoProfile -NonInteractive -Command "$ErrorActionPreference = 'Stop'; $f = Join-Path $env:BACKUP_DIR 'prior_state_powershell.txt'; $failed = 0; function Save-State($name, $query) { try { $state = & $query; if ($null -eq $state) { throw 'No state returned' }; $markerData = 'ok'; if ($name -eq 'Get-MpPreference') { $captured = @($state.PSObject.Properties | Where-Object { $null -ne $_.Value } | ForEach-Object { $_.Name }); if (-not $captured.Count) { throw 'No supported preferences returned' }; $markerData = $captured -join ',' }; $name, ($state | Format-List | Out-String -Width 4096) | Out-File -LiteralPath $f -Encoding utf8 -Append; [IO.File]::WriteAllText((Join-Path $env:BACKUP_DIR ($name + '.saved')), $markerData); return 0 } catch { ($name + ' unavailable: ' + $_.Exception.Message) | Out-File -LiteralPath $f -Encoding utf8 -Append; return 1 } }; if (-not $env:SKIP_DEFENDER) { $failed += Save-State 'Get-MpPreference' { Get-MpPreference | Select-Object DisableRealtimeMonitoring,DisableBehaviorMonitoring,DisableIOAVProtection,DisableScriptScanning,EnableNetworkProtection,PUAProtection } }; if (-not $env:SKIP_SMB) { $failed += Save-State 'Get-SmbServerConfiguration' { Get-SmbServerConfiguration | Select-Object EnableSMB1Protocol }; $failed += Save-State 'SMB1Protocol optional feature' { Get-WindowsOptionalFeature -Online -FeatureName SMB1Protocol | Select-Object FeatureName,State } }; if (-not $env:SKIP_GUEST) { $failed += Save-State 'Local users' { Get-LocalUser | Select-Object Name,Enabled,SID } }; if ($failed) { exit 1 }; exit 0" >>"%LOGFILE%" 2>&1
-if errorlevel 1 call :report 1 "" "Some PowerShell state could not be captured; affected changes withheld"
-if not exist "%BACKUP_DIR%\Get-MpPreference.saved" set "SKIP_DEFENDER=1"
-if not exist "%BACKUP_DIR%\Local users.saved" set "SKIP_GUEST=1"
-if defined SKIP_NETBIOS goto :end_capture
-reg export "HKLM\SYSTEM\CurrentControlSet\Services\NetBT\Parameters\Interfaces" "%BACKUP_DIR%\netbios_before.reg" >>"%LOGFILE%" 2>&1
-if errorlevel 1 (
-    set "SKIP_NETBIOS=1"
-rem The report subroutine takes three arguments; spaces are inside message strings.
-    call :report 1 "" "NetBIOS backup failed; adapter changes withheld"
-)
-
-:end_capture
-
-rem ---------------------------------------------------------------------------
-rem  System restore point (client editions only; limited to one per 24 hours;
-rem  System Restore is off by default on many installs). Failure is not fatal
-rem  because the state capture above is always taken.
-rem ---------------------------------------------------------------------------
-if defined SKIP_RESTORE (
-    call :skip "System restore point"
-    goto :end_restore
-)
-call :log "[*] Creating system restore point..."
-"%PS_EXE%" -NoLogo -NoProfile -NonInteractive -Command "$ErrorActionPreference = 'Stop'; try { Checkpoint-Computer -Description 'Pre-Hardening Restore Point' -RestorePointType MODIFY_SETTINGS -WarningAction SilentlyContinue -WarningVariable cw; if ($cw) { Write-Output ('Restore point not created: ' + ($cw -join ' ')); exit 3 }; Write-Output 'Restore point created'; exit 0 } catch { Write-Output ('Restore point not created: ' + $_.Exception.Message); exit 1 }" >>"%LOGFILE%" 2>&1
-if errorlevel 1 goto :restore_failed
-set "WR_ARG_7=System restore point created"
-call :report 0 "%WR_ARG_7%" ""
-goto :end_restore
-
-:restore_failed
-set "WR_ARG_8=[WARNING] No restore point was created (System Restore disabled, unsupported edition,"
-set "WR_ARG_8=%WR_ARG_8% or one already exists from the last 24 hours). The pre-change state"
-set "WR_ARG_8=%WR_ARG_8% capture was still taken."
-call :log "%WR_ARG_8%"
-
-:end_restore
-
-rem ---------------------------------------------------------------------------
-rem  Windows Update. AUOptions 4 = automatic download and scheduled install and
-rem  only takes effect when ScheduledInstallDay/Time exist (0 = every day,
-rem  03:00). On devices managed by Intune, WSUS or Group Policy use /skip:update.
-rem ---------------------------------------------------------------------------
-if defined SKIP_UPDATE (
-    call :skip "Windows Update policy"
-    goto :end_update
-)
-call :log "[*] Configuring Windows Update..."
-set "WR_ARG_9=Windows Update automatic updates enabled"
-call :regadd "HKLM\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU" NoAutoUpdate REG_DWORD 0 "%WR_ARG_9%"
-set "WR_ARG_10=Windows Update set to automatic download and scheduled install"
-call :regadd "HKLM\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU" AUOptions REG_DWORD 4 "%WR_ARG_10%"
-set "WR_ARG_11=Windows Update install day set to every day"
-call :regadd "HKLM\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU" ScheduledInstallDay REG_DWORD 0 "%WR_ARG_11%"
-set "WR_ARG_12=Windows Update install hour set to %UPDATE_HOUR%"
-call :regadd "HKLM\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU" ScheduledInstallTime REG_DWORD %UPDATE_HOUR% "%WR_ARG_12%"
-
-:end_update
-
-rem ---------------------------------------------------------------------------
-rem  Windows Firewall
-rem ---------------------------------------------------------------------------
-if defined SKIP_FIREWALL (
-    call :skip "Windows Firewall"
-    goto :end_firewall
-)
-set "WR_ARG_13=[*] Verifying Windows Firewall is enabled..."
-call :log "%WR_ARG_13%"
-netsh advfirewall set allprofiles state on >>"%LOGFILE%" 2>&1
-set "RC=%errorlevel%"
-set "WR_ARG_14=Windows Firewall enabled for all profiles"
-set "WR_ARG_15=Failed to enable Windows Firewall"
-call :report %RC% "%WR_ARG_14%" "%WR_ARG_15%"
-
-:end_firewall
-
-rem ---------------------------------------------------------------------------
-rem  User Account Control (EnableLUA changes need a restart to take effect)
-rem ---------------------------------------------------------------------------
-if defined SKIP_UAC (
-    call :skip "User Account Control"
-    goto :end_uac
-)
-set "WR_ARG_16=[*] Enabling User Account Control (UAC)..."
-call :log "%WR_ARG_16%"
-set "WR_ARG_17=UAC enabled (restart required if it was off)"
-call :regadd "HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System" EnableLUA REG_DWORD 1 "%WR_ARG_17%"
-set "WR_ARG_18=UAC admin prompt set to consent on the secure desktop"
-call :regadd "HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System" ConsentPromptBehaviorAdmin REG_DWORD 2 "%WR_ARG_18%"
-
-:end_uac
-
-rem ---------------------------------------------------------------------------
-rem  Microsoft Defender Antivirus. The settings are read back after writing
-rem  because Tamper Protection or policy can silently refuse a change.
-rem  PowerShell exit codes: 0 ok, 1 error, 2 not applied, 3 skipped.
-rem ---------------------------------------------------------------------------
-if defined SKIP_DEFENDER (
-    call :skip "Microsoft Defender"
-    goto :end_defender
-)
-call :log "[*] Configuring Windows Defender..."
-set "WR_DEFENDER_CAPTURE=%BACKUP_DIR%\Get-MpPreference.saved"
-"%PS_EXE%" -NoLogo -NoProfile -NonInteractive -Command "$ErrorActionPreference = 'Stop'; try { $s = Get-MpComputerStatus; if ($null -eq $s.AMServiceEnabled) { throw 'Defender status unavailable' }; if (-not $s.AMServiceEnabled -or ($s.AMRunningMode -and $s.AMRunningMode -ne 'Normal')) { Write-Output 'Defender engine disabled or passive; skipping'; exit 3 }; $eligible = @('DisableRealtimeMonitoring','DisableBehaviorMonitoring','DisableIOAVProtection','DisableScriptScanning','EnableNetworkProtection','PUAProtection'); $missing = [Collections.Generic.HashSet[string]]::new(); if ($env:WR_DEFENDER_CAPTURE) { $captured = [IO.File]::ReadAllText($env:WR_DEFENDER_CAPTURE) -split ','; foreach ($name in $eligible) { if ($name -notin $captured) { [void]$missing.Add($name) } } }; function Get-PreferenceChange($p) { $changes = @{}; foreach ($name in @('DisableRealtimeMonitoring','DisableBehaviorMonitoring','DisableIOAVProtection','DisableScriptScanning')) { if ($missing.Contains($name) -or $null -eq $p.$name) { [void]$missing.Add($name); continue }; if ($p.$name) { $changes[$name] = $false } }; foreach ($name in @('EnableNetworkProtection','PUAProtection')) { if ($missing.Contains($name) -or $null -eq $p.$name) { [void]$missing.Add($name); continue }; if (@('1','Enabled') -notcontains [string]$p.$name) { $changes[$name] = 'Enabled' } }; return $changes }; $changes = Get-PreferenceChange (Get-MpPreference); if ($changes.Count) { Set-MpPreference @changes }; $bad = Get-PreferenceChange (Get-MpPreference); if ($bad.Count) { Write-Output ('Not applied (Tamper Protection or policy?): ' + ($bad.Keys -join ', ')); exit 2 }; if ($missing.Count) { Write-Output ('Unsupported or uncaptured preferences left unchanged: ' + ($missing -join ', ')); exit 2 }; Write-Output 'Defender preferences verified'; exit 0 } catch { Write-Output ('Defender configuration failed: ' + $_.Exception.Message); exit 1 }" >>"%LOGFILE%" 2>&1
-set "RC=%errorlevel%"
-if "%RC%"=="3" goto :defender_passive
-set "WR_ARG_19=Windows Defender settings applied and verified"
-set "WR_ARG_20=Windows Defender settings were not fully applied (see log)"
-call :report %RC% "%WR_ARG_19%" "%WR_ARG_20%"
-goto :end_defender
-
-:defender_passive
-set "WR_ARG_21=Microsoft Defender (engine disabled or passive because another antivirus is active)"
-call :skip "%WR_ARG_21%"
-goto :end_defender
-
-:end_defender
-
-rem ---------------------------------------------------------------------------
-rem  SMB1. Server side first; the registry value is only a fallback (and needs
-rem  a restart). The SMB1Protocol optional feature is removed for the client
-rem  side; -NoRestart stops Windows rebooting the machine mid-script.
-rem ---------------------------------------------------------------------------
-if defined SKIP_SMB (
-    call :skip "SMB1 hardening"
-    goto :end_smb
-)
-call :log "[*] Hardening SMB protocol..."
-if not exist "%BACKUP_DIR%\Get-SmbServerConfiguration.saved" goto :smb_registry
-"%PS_EXE%" -NoLogo -NoProfile -NonInteractive -Command "$ErrorActionPreference = 'Stop'; try { $enabled = (Get-SmbServerConfiguration).EnableSMB1Protocol; if ($enabled -isnot [bool]) { throw 'Cannot determine SMB1 server state' }; if ($enabled) { Set-SmbServerConfiguration -EnableSMB1Protocol $false -Force; if ((Get-SmbServerConfiguration).EnableSMB1Protocol -ne $false) { Write-Output 'Could not verify SMB1 server disable'; exit 2 } }; exit 0 } catch { Write-Output $_.Exception.Message; exit 1 }" >>"%LOGFILE%" 2>&1
-set "RC=%errorlevel%"
-if "%RC%"=="0" goto :smb_server_ok
-set "WR_ARG_23=[WARNING] Set-SmbServerConfiguration failed (exit code %RC%); trying registry"
-set "WR_ARG_23=%WR_ARG_23% fallback..."
-rem LINT:IGNORE E006
-call :log "%WR_ARG_23%"
-
-:smb_registry
-set "WR_ARG_24=SMB1 server disabled via registry (restart required)"
-call :regadd "HKLM\SYSTEM\CurrentControlSet\Services\LanmanServer\Parameters" SMB1 REG_DWORD 0 "%WR_ARG_24%"
-goto :smb_client
-
-:smb_server_ok
-set "WR_ARG_25=SMB1 server protocol disabled"
-call :report 0 "%WR_ARG_25%" ""
-
-:smb_client
-if not exist "%BACKUP_DIR%\SMB1Protocol optional feature.saved" goto :end_smb
-set "WR_ARG_26=[*] Checking the SMB1Protocol optional feature (this can take a minute)..."
-call :log "%WR_ARG_26%"
-"%PS_EXE%" -NoLogo -NoProfile -NonInteractive -Command "$ErrorActionPreference = 'Stop'; try { $f = Get-WindowsOptionalFeature -Online -FeatureName SMB1Protocol; if ($f.State -eq 'Enabled') { $r = Disable-WindowsOptionalFeature -Online -FeatureName SMB1Protocol -NoRestart; if ($r.RestartNeeded) { Write-Output 'Restart required to finish removing SMB1' } elseif ((Get-WindowsOptionalFeature -Online -FeatureName SMB1Protocol).State -notin @('Disabled','DisabledWithPayloadRemoved','DisablePending')) { throw 'Could not verify SMB1Protocol disable' } } elseif ($f.State -in @('Disabled','DisabledWithPayloadRemoved','DisablePending')) { Write-Output 'SMB1Protocol optional feature is not enabled; nothing to do' } else { throw ('Unknown or pending SMB1Protocol state: ' + $f.State) }; exit 0 } catch { Write-Output $_.Exception.Message; exit 1 }" >>"%LOGFILE%" 2>&1
-set "RC=%errorlevel%"
-set "WR_ARG_27=SMB1 client feature checked (disabled if it was present)"
-set "WR_ARG_28=Could not check or disable the SMB1Protocol optional feature (see log)"
-rem LINT:IGNORE E006
-call :report %RC% "%WR_ARG_27%" "%WR_ARG_28%"
-
-:end_smb
-
-rem ---------------------------------------------------------------------------
-rem  TCP/IP hardening (IPv4 and IPv6)
-rem ---------------------------------------------------------------------------
-if defined SKIP_NETWORK (
-    call :skip "Network security settings"
-    goto :end_network
-)
-call :log "[*] Configuring network security settings..."
-set "WR_ARG_29=ICMP redirects disabled"
-call :regadd "HKLM\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters" EnableICMPRedirect REG_DWORD 0 "%WR_ARG_29%"
-set "WR_ARG_30=IPv4 source routing disabled"
-call :regadd "HKLM\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters" DisableIPSourceRouting REG_DWORD 2 "%WR_ARG_30%"
-set "WR_ARG_31=IPv6 source routing disabled"
-call :regadd "HKLM\SYSTEM\CurrentControlSet\Services\Tcpip6\Parameters" DisableIPSourceRouting REG_DWORD 2 "%WR_ARG_31%"
-
-:end_network
-
-rem ---------------------------------------------------------------------------
-rem  PowerShell logging (Windows PowerShell 5.1). Module logging only records
-rem  anything when ModuleNames contains the value * (added below). The
-rem  PowerShell Operational event log is small by default; consider enlarging it.
-rem ---------------------------------------------------------------------------
-if defined SKIP_PSLOG (
-    call :skip "PowerShell logging"
-    goto :end_pslog
-)
-call :log "[*] Configuring PowerShell security..."
-set "WR_ARG_32=PowerShell script block logging enabled"
-call :regadd "HKLM\SOFTWARE\Policies\Microsoft\Windows\PowerShell\ScriptBlockLogging" EnableScriptBlockLogging REG_DWORD 1 "%WR_ARG_32%"
-set "WR_ARG_33=PowerShell module logging enabled"
-call :regadd "HKLM\SOFTWARE\Policies\Microsoft\Windows\PowerShell\ModuleLogging" EnableModuleLogging REG_DWORD 1 "%WR_ARG_33%"
-set "WR_ARG_34=PowerShell module logging set to cover all modules"
-call :regadd "HKLM\SOFTWARE\Policies\Microsoft\Windows\PowerShell\ModuleLogging\ModuleNames" "*" REG_SZ "*" "%WR_ARG_34%"
-
-:end_pslog
-
-rem ---------------------------------------------------------------------------
-rem  Built-in Guest account, found by its well-known SID (RID 501) so the
-rem  script also works on non-English Windows where the account is renamed.
-rem ---------------------------------------------------------------------------
-if defined SKIP_GUEST (
-    call :skip "Guest account"
-    goto :end_guest
-)
-call :log "[*] Disabling Guest account..."
-"%PS_EXE%" -NoLogo -NoProfile -NonInteractive -Command "$ErrorActionPreference = 'Stop'; try { $g = Get-LocalUser | Where-Object { $_.SID.Value -like '*-501' }; if (-not $g) { Write-Output 'Built-in Guest account not found'; exit 0 }; if ($g.Enabled) { Disable-LocalUser -SID $g.SID; Write-Output ('Disabled built-in Guest account: ' + $g.Name) } else { Write-Output ('Built-in Guest account already disabled: ' + $g.Name) }; exit 0 } catch { Write-Output $_.Exception.Message; exit 1 }" >>"%LOGFILE%" 2>&1
-set "RC=%errorlevel%"
-set "WR_ARG_35=Guest account disabled (or already disabled)"
-set "WR_ARG_36=Failed to disable the Guest account (not supported on domain controllers)"
-rem LINT:IGNORE E006
-call :report %RC% "%WR_ARG_35%" "%WR_ARG_36%"
-
-:end_guest
-
-rem ---------------------------------------------------------------------------
-rem  LLMNR
-rem ---------------------------------------------------------------------------
-if defined SKIP_LLMNR (
-    call :skip "LLMNR"
-    goto :end_llmnr
-)
-call :log "[*] Disabling LLMNR..."
-set "WR_ARG_37=HKLM\SOFTWARE\Policies\Microsoft\Windows NT\DNSClient"
-set "WR_ARG_38=LLMNR disabled"
-call :regadd "%WR_ARG_37%" EnableMulticast REG_DWORD 0 "%WR_ARG_38%"
-
-:end_llmnr
-
-rem ---------------------------------------------------------------------------
-rem  NetBIOS over TCP/IP. The per-interface registry value covers every adapter,
-rem  including disconnected ones; the WMI method applies it to live adapters.
-rem  WMI success codes are 0 and 1 (1 = restart required).
-rem ---------------------------------------------------------------------------
-if defined SKIP_NETBIOS (
-    call :skip "NetBIOS over TCP/IP"
-    goto :end_netbios
-)
-call :log "[*] Disabling NetBIOS over TCP/IP..."
-"%PS_EXE%" -NoLogo -NoProfile -NonInteractive -Command "$ErrorActionPreference = 'Stop'; try { $fail = 0; $base = 'HKLM:\SYSTEM\CurrentControlSet\Services\NetBT\Parameters\Interfaces'; $adapters = @(Get-CimInstance -ClassName Win32_NetworkAdapterConfiguration -Filter 'IPEnabled=True'); Get-ChildItem -Path $base | Where-Object { $_.PSChildName -like 'Tcpip_*' } | ForEach-Object { if ($_.GetValue('NetbiosOptions') -ne 2 -or $_.GetValueKind('NetbiosOptions') -ne 'DWord') { Set-ItemProperty -LiteralPath $_.PSPath -Name NetbiosOptions -Value 2 -Type DWord } }; $adapters | ForEach-Object { $r = Invoke-CimMethod -InputObject $_ -MethodName SetTcpipNetbios -Arguments @{ TcpipNetbiosOptions = [uint32]2 }; if ($null -eq $r.ReturnValue -or @(0,1) -notcontains [int]$r.ReturnValue) { $fail++; Write-Output ('SetTcpipNetbios failed on ' + $_.Description + ' with code ' + $r.ReturnValue) } }; if ($fail -gt 0) { exit 2 }; exit 0 } catch { Write-Output $_.Exception.Message; exit 1 }" >>"%LOGFILE%" 2>&1
-set "RC=%errorlevel%"
-set "WR_ARG_39=NetBIOS over TCP/IP disabled on all interfaces (adapters added later keep their DHCP"
-set "WR_ARG_39=%WR_ARG_39% default)"
-set "WR_ARG_40=Failed to disable NetBIOS on one or more adapters (see log)"
-rem LINT:IGNORE E006
-call :report %RC% "%WR_ARG_39%" "%WR_ARG_40%"
-
-:end_netbios
-
-rem ---------------------------------------------------------------------------
-rem  Services
-rem ---------------------------------------------------------------------------
-if defined SKIP_SERVICES (
-    call :skip "Service hardening"
-    goto :end_services
-)
-call :log "[*] Disabling unnecessary services..."
-"%PS_EXE%" -NoLogo -NoProfile -NonInteractive -Command "$ErrorActionPreference = 'Stop'; try { $s = Get-CimInstance -ClassName Win32_Service -Filter 'Name=''RemoteRegistry'''; if (-not $s) { throw 'RemoteRegistry state unavailable' }; if ($s.StartMode -ne 'Disabled') { Set-Service -Name RemoteRegistry -StartupType Disabled }; if ($s.State -ne 'Stopped') { Stop-Service -Name RemoteRegistry }; $s = Get-CimInstance -ClassName Win32_Service -Filter 'Name=''RemoteRegistry'''; if ($s.StartMode -ne 'Disabled' -or $s.State -ne 'Stopped') { throw 'RemoteRegistry is not disabled and stopped' }; exit 0 } catch { Write-Output $_.Exception.Message; exit 1 }" >>"%LOGFILE%" 2>&1
-rem The report subroutine takes three arguments; spaces are inside message strings.
-call :report %errorlevel% "RemoteRegistry is disabled and stopped" "Could not disable and stop RemoteRegistry"
-
-:end_services
-
-rem ---------------------------------------------------------------------------
-rem  Summary
-rem ---------------------------------------------------------------------------
-rem Numeric GTR cannot be quoted without turning the comparison into a string compare.
-rem LINT:IGNORE W021
-if %WARN_COUNT% GTR 0 set "EXITCODE=2"
-call :log "+=====================+"
-call :log "+ Hardening Complete! +"
-call :log "+=====================+"
-set "WR_ARG_46=[*] Result: %OK_COUNT% succeeded, %WARN_COUNT% failed, %SKIP_COUNT% skipped. Exit"
-set "WR_ARG_46=%WR_ARG_46% code %EXITCODE%."
-call :log "%WR_ARG_46%"
-call :log "[*] Log: %LOGFILE%"
-set "WR_ARG_47=[*] Prior values and exports: %BACKUP_DIR%"
-call :log "%WR_ARG_47%"
-set "WR_ARG_48=IMPORTANT: Restart the computer for all changes to take effect (UAC, SMB1, NetBIOS)."
-call :log "%WR_ARG_48%"
+call :extract_payload
+if errorlevel 1 goto :err_logdir
+"%PSEXE%" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File "%WR_PS1%"
+set "EXITCODE=%ERRORLEVEL%"
+if defined WR_PS1 if exist "%WR_PS1%" del /f /q "%WR_PS1%"
+if defined WR_DIR if exist "%WR_DIR%" rd "%WR_DIR%"
 call :pause_if_interactive
 exit /b %EXITCODE%
 
-rem ============================================================================
-rem  Subroutines
-rem ============================================================================
-
-rem :log - print a message and append it, timestamped, to the log file.
-rem   %1 = message. It must not contain metacharacters or literal percent signs.
-rem   Returns 0.
-:log
-rem Capture literal exclamation marks before enabling expansion in a nested scope.
-rem LINT:IGNORE P024
-setlocal DisableDelayedExpansion
-set "MESSAGE=%~1"
-setlocal EnableDelayedExpansion
-echo(!MESSAGE!
->>"!LOGFILE!" echo [!date! !time: =0!] !MESSAGE!
-endlocal
-endlocal
-exit /b 0
-
-rem :report - count and log the outcome of one step.
-rem   %1 = exit code (0 = success), %2 = success message, %3 = failure message.
-rem   Increments OK_COUNT or WARN_COUNT. Returns 0.
-:report
-if "%~1"=="0" goto :report_ok
-set /a WARN_COUNT+=1
-call :log "[WARNING] %~3 (exit code %~1)"
-exit /b 0
-
-rem :report_ok - success branch of :report. %2 = success message. Returns 0.
-:report_ok
-set /a OK_COUNT+=1
-call :log "[OK] %~2"
-exit /b 0
-
-rem :skip - count and log a section that was intentionally not run.
-rem   %1 = description. Increments SKIP_COUNT. Returns 0.
-:skip
-set /a SKIP_COUNT+=1
-call :log "[SKIP] %~1"
-exit /b 0
-
-rem :regadd - back up the current value, set a new one, and report the result.
-rem   %1 = key, %2 = value name, %3 = type, %4 = data, %5 = success message.
-rem   Returns 0; the outcome is recorded through :report.
-:regadd
-set "WR_REG_KEY=%~1"
-set "WR_REG_NAME=%~2"
-set "WR_REG_TYPE=%~3"
-set "WR_REG_DATA=%~4"
-"%PS_EXE%" -NoLogo -NoProfile -NonInteractive -Command "$ErrorActionPreference = 'Stop'; try { $path = $env:WR_REG_KEY.Substring(5); $key = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($path); $exists = $key -and $key.GetValueNames() -contains $env:WR_REG_NAME; $entry = [ordered]@{ Key = $env:WR_REG_KEY; Name = $env:WR_REG_NAME; Existed = [bool]$exists }; if ($exists) { $entry.Kind = $key.GetValueKind($env:WR_REG_NAME).ToString(); $entry.Value = $key.GetValue($env:WR_REG_NAME, $null, 'DoNotExpandEnvironmentNames'); if ($null -eq $entry.Value -or $entry.Kind -eq 'Unknown') { throw ('Unsupported registry value: ' + $entry.Kind) } }; $entry | ConvertTo-Json -Compress | Out-File -LiteralPath $env:PRIOR_FILE -Encoding utf8 -Append; if ($exists -and (('REG_' + $entry.Kind) -eq $env:WR_REG_TYPE -or ($entry.Kind -eq 'String' -and $env:WR_REG_TYPE -eq 'REG_SZ')) -and [string]$entry.Value -ceq $env:WR_REG_DATA) { exit 3 }; exit 0 } catch { Write-Output ('Registry backup failed: ' + $_.Exception.Message); exit 1 } finally { if ($key) { $key.Close() } }" >>"%LOGFILE%" 2>&1
-if "%errorlevel%"=="3" (
-    call :skip "%~2 already set"
-    exit /b 0
-)
-rem The quoted diagnostic is a single argument to report.
-if errorlevel 1 (
-    call :report 1 "" "Could not back up %~2; registry value left unchanged"
-    exit /b 0
-)
-reg add "%~1" /v "%~2" /t "%~3" /d "%~4" /f >>"%LOGFILE%" 2>&1
-set "RC=%errorlevel%"
-set "WR_ARG_49=Failed to set %~2 under %~1"
-call :report %RC% "%~5" "%WR_ARG_49%"
-exit /b 0
-
 rem :pause_if_interactive - wait for a key unless /quiet or SYSTEM was detected.
-rem   Returns 0.
 :pause_if_interactive
 if "%QUIET%"=="0" pause
 exit /b 0
 
-rem ============================================================================
-rem  Early exits (before logging exists)
-rem ============================================================================
-
-rem :err_cwd - the trusted working directory could not be entered. Exits 1.
 :err_cwd
 echo ERROR: Could not change to %SystemRoot%\System32.
 exit /b 1
 
-rem :err_os - the Windows build is older than MIN_BUILD. Exits 1.
 :err_os
 echo ERROR: Windows build %BUILD% is not supported. Windows 10 (build %MIN_BUILD%) or later is required.
 call :pause_if_interactive
 exit /b 1
 
-rem :err_ps - Windows PowerShell is missing. Exits 1.
 :err_ps
 echo ERROR: Windows PowerShell was not found at the expected location.
 call :pause_if_interactive
 exit /b 1
 
-rem :err_logdir - the log or backup folder could not be created. Exits 1.
 :err_logdir
 echo ERROR: Could not create and secure a fresh hardening log directory under %SystemRoot%\Logs.
 call :pause_if_interactive
 exit /b 1
 
-rem :usage_error - report an invalid argument, then show the usage text. Exits 1.
 :usage_error
 echo ERROR: Unknown or invalid argument.
 echo.
 call :usage_text
 exit /b 1
 
-rem :usage - show the usage text. Exits 0.
 :usage
 call :usage_text
 exit /b 0
 
-rem :usage_text - print the command-line help. Returns 0.
+
+rem Print harden_windows.cmd usage.
 :usage_text
 echo Usage: harden_windows.cmd [/quiet] [/dryrun] [/skip:NAME ...]
 echo.
@@ -598,3 +191,691 @@ echo                guest llmnr netbios services
 echo.
 echo Exit codes: 0 success, 1 precondition failed, 2 completed with failures.
 exit /b 0
+
+rem Honor WINDOWSRESCUE_EXTRACT without running the payload.
+:extract
+rem The extraction gate requires this caller-supplied path.
+rem LINT:IGNORE E006
+set "WR_PS1=%WINDOWSRESCUE_EXTRACT%"
+set "WR_DIR="
+call :resolve_powershell
+if errorlevel 1 exit /b 1
+call :extract_payload
+exit /b %ERRORLEVEL%
+
+
+rem Resolve 64-bit Windows PowerShell, including Sysnative on WoW64.
+:resolve_powershell
+set "PSEXE=%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe"
+if defined PROCESSOR_ARCHITEW6432 set "PSEXE=%SystemRoot%\Sysnative\WindowsPowerShell\v1.0\powershell.exe"
+if exist "%PSEXE%" exit /b 0
+echo ERROR: Windows PowerShell was not found.
+exit /b 1
+
+rem Create a unique staging directory for the extracted payload.
+:stage_payload
+set "WR_DIR="
+set "WR_STAGE_ROOT=%LOCALAPPDATA%\WindowsRescue"
+"%SystemRoot%\System32\fltmc.exe" >nul 2>&1
+if not errorlevel 1 set "WR_STAGE_ROOT=%SystemRoot%\Logs"
+if /i "%WR_STAGE_ROOT%"=="%SystemRoot%\Logs" goto :stage_pick_dir
+"%SystemRoot%\System32\net.exe" session >nul 2>&1
+if not errorlevel 1 set "WR_STAGE_ROOT=%SystemRoot%\Logs"
+
+:stage_pick_dir
+if /i "%WR_STAGE_ROOT%"=="%SystemRoot%\Logs" goto :stage_elevated
+if not exist "%WR_STAGE_ROOT%" md "%WR_STAGE_ROOT%"
+if exist "%WR_STAGE_ROOT%" goto :stage_user
+echo ERROR: Could not create a writable staging directory.
+exit /b 1
+
+:stage_user
+set "WR_DIR=%WR_STAGE_ROOT%\stage_%RANDOM%_%RANDOM%"
+goto :stage_make
+
+:stage_elevated
+set "WR_DIR=%WR_STAGE_ROOT%\WindowsRescue_stage_%RANDOM%_%RANDOM%"
+
+:stage_make
+md "%WR_DIR%"
+if not errorlevel 1 goto :stage_ready
+echo ERROR: Could not create a writable staging directory.
+exit /b 1
+
+:stage_ready
+set "WR_PS1=%WR_DIR%\run.ps1"
+exit /b 0
+
+
+rem Extract the marked payload into WR_PS1 with CreateNew.
+:extract_payload
+set "WR_SELF=%~f0"
+"%PSEXE%" -NoLogo -NoProfile -NonInteractive -Command "$ErrorActionPreference = 'Stop'; $self = $env:WR_SELF; if ([string]::IsNullOrWhiteSpace($self) -or -not [IO.File]::Exists($self)) { throw 'The launcher path is missing.' }; $bytes = [IO.File]::ReadAllBytes($self); for ($i = 0; $i -lt $bytes.Length; $i++) { if ($bytes[$i] -eq 10 -and ($i -eq 0 -or $bytes[$i - 1] -ne 13)) { throw 'The launcher must use CRLF line endings.' } }; $marker = [Text.Encoding]::ASCII.GetBytes([string]([char]13 + [char]10 + ':WR_PAYLOAD' + [char]13 + [char]10)); $offset = -1; for ($i = 0; $i -le ($bytes.Length - $marker.Length); $i++) { $ok = $true; for ($j = 0; $j -lt $marker.Length; $j++) { if ($bytes[$i + $j] -ne $marker[$j]) { $ok = $false; break } }; if ($ok) { $offset = $i } }; if ($offset -lt 0) { throw 'Invalid embedded payload' }; $dest = $env:WR_PS1; if (-not [string]::IsNullOrWhiteSpace($env:WINDOWSRESCUE_EXTRACT)) { $dest = $env:WINDOWSRESCUE_EXTRACT }; if ([string]::IsNullOrWhiteSpace($dest)) { throw 'The payload destination is missing.' }; if ([string]::IsNullOrWhiteSpace($env:WINDOWSRESCUE_EXTRACT) -and -not [string]::IsNullOrWhiteSpace($env:WR_DIR)) { $acl = New-Object System.Security.AccessControl.DirectorySecurity; $acl.SetAccessRuleProtection($true, $false); $inherit = [System.Security.AccessControl.InheritanceFlags]'ContainerInherit,ObjectInherit'; $none = [System.Security.AccessControl.PropagationFlags]::None; $allow = [System.Security.AccessControl.AccessControlType]::Allow; $rights = [System.Security.AccessControl.FileSystemRights]::FullControl; $identity = [Security.Principal.WindowsIdentity]::GetCurrent(); $principal = New-Object Security.Principal.WindowsPrincipal $identity; $ids = @($identity.User.Value); $owner = $identity.User.Value; if ($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { $ids = @('S-1-5-18', 'S-1-5-32-544'); $owner = 'S-1-5-32-544' }; foreach ($sid in $ids) { $id = New-Object System.Security.Principal.SecurityIdentifier $sid; $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($id, $rights, $inherit, $none, $allow))) }; $acl.SetOwner((New-Object System.Security.Principal.SecurityIdentifier $owner)); Set-Acl -LiteralPath $env:WR_DIR -AclObject $acl }; $start = $offset + $marker.Length; $stream = [IO.File]::Open($dest, 'CreateNew', 'Write', 'None'); try { $stream.Write($bytes, $start, $bytes.Length - $start) } finally { $stream.Dispose() }; exit 0"
+if errorlevel 1 exit /b 1
+if not exist "%WR_PS1%" exit /b 1
+exit /b 0
+
+
+
+rem The remaining lines are PowerShell, not batch.
+rem LINT:IGNORE S010
+:WR_PAYLOAD
+# Windows security hardening payload. The batch launcher parses switches,
+# handles /dryrun, and starts this script with -File.
+$ErrorActionPreference = 'Stop'
+
+$script:OkCount = 0
+$script:WarnCount = 0
+$script:SkipCount = 0
+$script:ExitCode = 0
+$script:LogFile = $env:LOGFILE
+$script:BackupDir = $env:BACKUP_DIR
+$script:PriorFile = $env:PRIOR_FILE
+$script:Quiet = $env:QUIET -eq '1'
+$script:UpdateHour = 3
+if ($env:UPDATE_HOUR) { $script:UpdateHour = [int]$env:UPDATE_HOUR }
+
+function Test-HardenSkip {
+    param([Parameter(Mandatory)][string]$Name)
+    $value = [Environment]::GetEnvironmentVariable(('SKIP_{0}' -f $Name))
+    return -not [string]::IsNullOrWhiteSpace($value)
+}
+
+function Write-HardenLog {
+    param([Parameter(Mandatory)][string]$Message)
+    Write-Host $Message
+    if ($script:LogFile) {
+        $stamp = Get-Date -Format 'ddd MM/dd/yyyy HH:mm:ss.ff'
+        Add-Content -LiteralPath $script:LogFile -Value ('[{0}] {1}' -f $stamp, $Message) -Encoding Default
+    }
+}
+
+function Write-HardenReport {
+    param(
+        [Parameter(Mandatory)][int]$Code,
+        [string]$Success,
+        [string]$Failure
+    )
+    if ($Code -eq 0) {
+        $script:OkCount++
+        Write-HardenLog ('[OK] {0}' -f $Success)
+        return
+    }
+    $script:WarnCount++
+    Write-HardenLog ('[WARNING] {0} (exit code {1})' -f $Failure, $Code)
+}
+
+function Add-HardenSkip {
+    param([Parameter(Mandatory)][string]$Description)
+    $script:SkipCount++
+    Write-HardenLog ('[SKIP] {0}' -f $Description)
+}
+
+function Test-HardenFullLanguage {
+    if ($ExecutionContext.SessionState.LanguageMode -ne 'FullLanguage') {
+        throw ('PowerShell is running in {0} mode; hardening needs FullLanguage.' -f $ExecutionContext.SessionState.LanguageMode)
+    }
+}
+
+function Protect-HardenDirectory {
+    param([Parameter(Mandatory)][string]$Path)
+    $acl = New-Object System.Security.AccessControl.DirectorySecurity
+    $acl.SetAccessRuleProtection($true, $false)
+    $inherit = [System.Security.AccessControl.InheritanceFlags]'ContainerInherit,ObjectInherit'
+    $none = [System.Security.AccessControl.PropagationFlags]::None
+    $allow = [System.Security.AccessControl.AccessControlType]::Allow
+    $rights = [System.Security.AccessControl.FileSystemRights]::FullControl
+    foreach ($sid in @('S-1-5-18', 'S-1-5-32-544')) {
+        $id = New-Object System.Security.Principal.SecurityIdentifier $sid
+        $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($id, $rights, $inherit, $none, $allow)))
+    }
+    $acl.SetOwner((New-Object System.Security.Principal.SecurityIdentifier 'S-1-5-32-544'))
+    Set-Acl -LiteralPath $Path -AclObject $acl
+}
+
+function Save-HardenPowerShellState {
+    [CmdletBinding()]
+    param()
+
+    $file = Join-Path $env:BACKUP_DIR 'prior_state_powershell.txt'
+    $failed = 0
+    function Save-State($name, $query) {
+        try {
+            $state = & $query
+            if ($null -eq $state) { throw 'No state returned' }
+            $markerData = 'ok'
+            if ($name -eq 'Get-MpPreference') {
+                $captured = @($state.PSObject.Properties | Where-Object { $null -ne $_.Value } | ForEach-Object { $_.Name })
+                if (-not $captured.Count) { throw 'No supported preferences returned' }
+                $markerData = $captured -join ','
+            }
+            $name, ($state | Format-List | Out-String -Width 4096) | Out-File -LiteralPath $file -Encoding utf8 -Append
+            [IO.File]::WriteAllText((Join-Path $env:BACKUP_DIR ($name + '.saved')), $markerData)
+            return 0
+        }
+        catch {
+            ($name + ' unavailable: ' + $_.Exception.Message) | Out-File -LiteralPath $file -Encoding utf8 -Append
+            return 1
+        }
+    }
+    if (-not $env:SKIP_DEFENDER) {
+        $failed += Save-State 'Get-MpPreference' {
+            Get-MpPreference | Select-Object DisableRealtimeMonitoring, DisableBehaviorMonitoring, DisableIOAVProtection, DisableScriptScanning, EnableNetworkProtection, PUAProtection
+        }
+    }
+    if (-not $env:SKIP_SMB) {
+        $failed += Save-State 'Get-SmbServerConfiguration' { Get-SmbServerConfiguration | Select-Object EnableSMB1Protocol }
+        $failed += Save-State 'SMB1Protocol optional feature' { Get-WindowsOptionalFeature -Online -FeatureName SMB1Protocol | Select-Object FeatureName, State }
+    }
+    if (-not $env:SKIP_GUEST) {
+        $failed += Save-State 'Local users' { Get-LocalUser | Select-Object Name, Enabled, SID }
+    }
+    if ($failed) { return 1 }
+    return 0
+}
+
+function New-HardenRestorePoint {
+    [CmdletBinding()]
+    param()
+
+    try {
+        Checkpoint-Computer -Description 'Pre-Hardening Restore Point' -RestorePointType MODIFY_SETTINGS -WarningAction SilentlyContinue -WarningVariable cw
+        if ($cw) {
+            Write-Output ('Restore point not created: ' + ($cw -join ' '))
+            return 3
+        }
+        Write-Output 'Restore point created'
+        return 0
+    }
+    catch {
+        Write-Output ('Restore point not created: ' + $_.Exception.Message)
+        return 1
+    }
+}
+
+function Set-HardenDefender {
+    [CmdletBinding()]
+    param()
+
+    try {
+        $status = Get-MpComputerStatus
+        if ($null -eq $status.AMServiceEnabled) { throw 'Defender status unavailable' }
+        if (-not $status.AMServiceEnabled -or ($status.AMRunningMode -and $status.AMRunningMode -ne 'Normal')) {
+            Write-Output 'Defender engine disabled or passive; skipping'
+            return 3
+        }
+        $eligible = @('DisableRealtimeMonitoring', 'DisableBehaviorMonitoring', 'DisableIOAVProtection', 'DisableScriptScanning', 'EnableNetworkProtection', 'PUAProtection')
+        $missing = [Collections.Generic.HashSet[string]]::new()
+        if ($env:WR_DEFENDER_CAPTURE) {
+            $captured = [IO.File]::ReadAllText($env:WR_DEFENDER_CAPTURE) -split ','
+            foreach ($name in $eligible) {
+                if ($name -notin $captured) { [void]$missing.Add($name) }
+            }
+        }
+        function Get-PreferenceChange($preference) {
+            $changes = @{}
+            foreach ($name in @('DisableRealtimeMonitoring', 'DisableBehaviorMonitoring', 'DisableIOAVProtection', 'DisableScriptScanning')) {
+                if ($missing.Contains($name) -or $null -eq $preference.$name) { [void]$missing.Add($name); continue }
+                if ($preference.$name) { $changes[$name] = $false }
+            }
+            foreach ($name in @('EnableNetworkProtection', 'PUAProtection')) {
+                if ($missing.Contains($name) -or $null -eq $preference.$name) { [void]$missing.Add($name); continue }
+                if (@('1', 'Enabled') -notcontains [string]$preference.$name) { $changes[$name] = 'Enabled' }
+            }
+            return $changes
+        }
+        $changes = Get-PreferenceChange (Get-MpPreference)
+        if ($changes.Count) { Set-MpPreference @changes }
+        $bad = Get-PreferenceChange (Get-MpPreference)
+        if ($bad.Count) {
+            Write-Output ('Not applied (Tamper Protection or policy?): ' + ($bad.Keys -join ', '))
+            return 2
+        }
+        if ($missing.Count) {
+            Write-Output ('Unsupported or uncaptured preferences left unchanged: ' + ($missing -join ', '))
+            return 2
+        }
+        Write-Output 'Defender preferences verified'
+        return 0
+    }
+    catch {
+        Write-Output ('Defender configuration failed: ' + $_.Exception.Message)
+        return 1
+    }
+}
+
+function Disable-HardenSmb1Server {
+    [CmdletBinding()]
+    param()
+
+    try {
+        $enabled = (Get-SmbServerConfiguration).EnableSMB1Protocol
+        if ($enabled -isnot [bool]) { throw 'Cannot determine SMB1 server state' }
+        if ($enabled) {
+            Set-SmbServerConfiguration -EnableSMB1Protocol $false -Force
+            if ((Get-SmbServerConfiguration).EnableSMB1Protocol -ne $false) {
+                Write-Output 'Could not verify SMB1 server disable'
+                return 2
+            }
+        }
+        return 0
+    }
+    catch {
+        Write-Output $_.Exception.Message
+        return 1
+    }
+}
+
+function Disable-HardenSmb1Feature {
+    [CmdletBinding()]
+    param()
+
+    try {
+        $feature = Get-WindowsOptionalFeature -Online -FeatureName SMB1Protocol
+        if ($feature.State -eq 'Enabled') {
+            $result = Disable-WindowsOptionalFeature -Online -FeatureName SMB1Protocol -NoRestart
+            if ($result.RestartNeeded) {
+                Write-Output 'Restart required to finish removing SMB1'
+            }
+            elseif ((Get-WindowsOptionalFeature -Online -FeatureName SMB1Protocol).State -notin @('Disabled', 'DisabledWithPayloadRemoved', 'DisablePending')) {
+                throw 'Could not verify SMB1Protocol disable'
+            }
+        }
+        elseif ($feature.State -in @('Disabled', 'DisabledWithPayloadRemoved', 'DisablePending')) {
+            Write-Output 'SMB1Protocol optional feature is not enabled; nothing to do'
+        }
+        else {
+            throw ('Unknown or pending SMB1Protocol state: ' + $feature.State)
+        }
+        return 0
+    }
+    catch {
+        Write-Output $_.Exception.Message
+        return 1
+    }
+}
+
+function Disable-HardenGuest {
+    [CmdletBinding()]
+    param()
+
+    try {
+        $guest = Get-LocalUser | Where-Object { $_.SID.Value -like '*-501' }
+        if (-not $guest) {
+            Write-Output 'Built-in Guest account not found'
+            return 0
+        }
+        if ($guest.Enabled) {
+            Disable-LocalUser -SID $guest.SID
+            Write-Output ('Disabled built-in Guest account: ' + $guest.Name)
+        }
+        else {
+            Write-Output ('Built-in Guest account already disabled: ' + $guest.Name)
+        }
+        return 0
+    }
+    catch {
+        Write-Output $_.Exception.Message
+        return 1
+    }
+}
+
+function Disable-HardenNetBt {
+    [CmdletBinding()]
+    param()
+
+    try {
+        $fail = 0
+        $base = 'HKLM:\SYSTEM\CurrentControlSet\Services\NetBT\Parameters\Interfaces'
+        $adapters = @(Get-CimInstance -ClassName Win32_NetworkAdapterConfiguration -Filter 'IPEnabled=True')
+        Get-ChildItem -Path $base | Where-Object { $_.PSChildName -like 'Tcpip_*' } | ForEach-Object {
+            if ($_.GetValue('NetbiosOptions') -ne 2 -or $_.GetValueKind('NetbiosOptions') -ne 'DWord') {
+                Set-ItemProperty -LiteralPath $_.PSPath -Name NetbiosOptions -Value 2 -Type DWord
+            }
+        }
+        $adapters | ForEach-Object {
+            $result = Invoke-CimMethod -InputObject $_ -MethodName SetTcpipNetbios -Arguments @{ TcpipNetbiosOptions = [uint32]2 }
+            if ($null -eq $result.ReturnValue -or @(0, 1) -notcontains [int]$result.ReturnValue) {
+                $fail++
+                Write-Output ('SetTcpipNetbios failed on ' + $_.Description + ' with code ' + $result.ReturnValue)
+            }
+        }
+        if ($fail -gt 0) { return 2 }
+        return 0
+    }
+    catch {
+        Write-Output $_.Exception.Message
+        return 1
+    }
+}
+
+function Disable-HardenRemoteRegistry {
+    [CmdletBinding()]
+    param()
+
+    try {
+        $service = Get-CimInstance -ClassName Win32_Service -Filter 'Name=''RemoteRegistry'''
+        if (-not $service) { throw 'RemoteRegistry state unavailable' }
+        if ($service.StartMode -ne 'Disabled') { Set-Service -Name RemoteRegistry -StartupType Disabled }
+        if ($service.State -ne 'Stopped') { Stop-Service -Name RemoteRegistry }
+        $service = Get-CimInstance -ClassName Win32_Service -Filter 'Name=''RemoteRegistry'''
+        if ($service.StartMode -ne 'Disabled' -or $service.State -ne 'Stopped') {
+            throw 'RemoteRegistry is not disabled and stopped'
+        }
+        return 0
+    }
+    catch {
+        Write-Output $_.Exception.Message
+        return 1
+    }
+}
+
+function Save-HardenRegistryValue {
+    [CmdletBinding()]
+    param()
+
+    $key = $null
+    try {
+        $path = $env:WR_REG_KEY.Substring(5)
+        $key = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($path)
+        $exists = $key -and $key.GetValueNames() -contains $env:WR_REG_NAME
+        $entry = [ordered]@{ Key = $env:WR_REG_KEY; Name = $env:WR_REG_NAME; Existed = [bool]$exists }
+        if ($exists) {
+            $entry.Kind = $key.GetValueKind($env:WR_REG_NAME).ToString()
+            $entry.Value = $key.GetValue($env:WR_REG_NAME, $null, 'DoNotExpandEnvironmentNames')
+            if ($null -eq $entry.Value -or $entry.Kind -eq 'Unknown') {
+                throw ('Unsupported registry value: ' + $entry.Kind)
+            }
+        }
+        $entry | ConvertTo-Json -Compress | Out-File -LiteralPath $env:PRIOR_FILE -Encoding utf8 -Append
+        if ($exists -and (('REG_' + $entry.Kind) -eq $env:WR_REG_TYPE -or ($entry.Kind -eq 'String' -and $env:WR_REG_TYPE -eq 'REG_SZ')) -and [string]$entry.Value -ceq $env:WR_REG_DATA) {
+            return 3
+        }
+        return 0
+    }
+    catch {
+        Write-Output ('Registry backup failed: ' + $_.Exception.Message)
+        return 1
+    }
+    finally {
+        if ($key) { $key.Close() }
+    }
+}
+
+function Set-HardenRegistryValue {
+    param(
+        [Parameter(Mandatory)][string]$Key,
+        [Parameter(Mandatory)][string]$Name,
+        [Parameter(Mandatory)][string]$Type,
+        [Parameter(Mandatory)][string]$Data,
+        [Parameter(Mandatory)][string]$Success
+    )
+
+    $env:WR_REG_KEY = $Key
+    $env:WR_REG_NAME = $Name
+    $env:WR_REG_TYPE = $Type
+    $env:WR_REG_DATA = $Data
+    $backup = Save-HardenRegistryValue
+    if ($backup -eq 3) {
+        Add-HardenSkip ($Name + ' already set')
+        return
+    }
+    if ($backup -ne 0) {
+        Write-HardenReport -Code 1 -Failure ('Could not back up {0}; registry value left unchanged' -f $Name)
+        return
+    }
+    $reg = Join-Path $env:SystemRoot 'System32\reg.exe'
+    & $reg add $Key /v $Name /t $Type /d $Data /f | Out-Null
+    Write-HardenReport -Code $LASTEXITCODE -Success $Success -Failure ('Failed to set {0} under {1}' -f $Name, $Key)
+}
+
+function Invoke-HardenNative {
+    param(
+        [Parameter(Mandatory)][string]$FilePath,
+        [Parameter(Mandatory)][string[]]$ArgumentList
+    )
+    $output = & $FilePath @ArgumentList 2>&1 | Out-String
+    if ($script:LogFile -and $output) {
+        Add-Content -LiteralPath $script:LogFile -Value $output.TrimEnd() -Encoding Default
+    }
+    return $LASTEXITCODE
+}
+
+function Invoke-WindowsHardening {
+    [CmdletBinding()]
+    param()
+
+    Test-HardenFullLanguage
+    $stamp = Get-Date -Format 'yyyyMMdd_HHmmss'
+    $logDir = Join-Path $env:SystemRoot ('Logs\WindowsHardening_{0}_{1}_{2}' -f $stamp, (Get-Random -Maximum 32768), (Get-Random -Maximum 32768))
+    $null = New-Item -ItemType Directory -Path $logDir -Force
+    Protect-HardenDirectory -Path $logDir
+    $script:LogFile = Join-Path $logDir 'harden.log'
+    $script:BackupDir = Join-Path $logDir 'backup'
+    $script:PriorFile = Join-Path $script:BackupDir 'prior_registry_values.jsonl'
+    $null = New-Item -ItemType Directory -Path $script:BackupDir -Force
+    [IO.File]::WriteAllText($script:LogFile, '')
+    $env:BACKUP_DIR = $script:BackupDir
+    $env:PRIOR_FILE = $script:PriorFile
+    $env:LOGFILE = $script:LogFile
+
+    Write-HardenLog '+===================================+'
+    Write-HardenLog '+ Windows Security Hardening Script +'
+    Write-HardenLog '+===================================+'
+    $build = $env:BUILD
+    Write-HardenLog ('[*] Version 2.0.0 started on {0}, OS build {1}' -f $env:COMPUTERNAME, $build)
+    Write-HardenLog ('[*] Log file: {0}' -f $script:LogFile)
+    Write-HardenLog ('[*] Command-line arguments processed: {0}' -f $env:ARG_COUNT)
+    Write-HardenLog ('[*] Pre-change backup folder: {0}' -f $script:BackupDir)
+
+    Write-HardenLog '[*] Capturing pre-change state...'
+    if (-not (Test-HardenSkip 'FIREWALL')) {
+        $export = Join-Path $script:BackupDir 'firewall_before.wfw'
+        $netsh = Join-Path $env:SystemRoot 'System32\netsh.exe'
+        $code = Invoke-HardenNative -FilePath $netsh -ArgumentList @('advfirewall', 'export', $export)
+        if ($code -ne 0) {
+            $env:SKIP_FIREWALL = '1'
+            Write-HardenReport -Code 1 -Failure 'Firewall backup failed; firewall changes withheld'
+        }
+    }
+    if (-not (Test-HardenSkip 'SERVICES')) {
+        $sc = Join-Path $env:SystemRoot 'System32\sc.exe'
+        $serviceBackup = Join-Path $script:BackupDir 'service_RemoteRegistry_before.txt'
+        $qc = & $sc qc RemoteRegistry 2>&1 | Out-String
+        [IO.File]::WriteAllText($serviceBackup, $qc)
+        if ($LASTEXITCODE -eq 1060) {
+            $env:SKIP_SERVICES = '1'
+        }
+        elseif ($LASTEXITCODE -ne 0) {
+            $env:SKIP_SERVICES = '1'
+            Write-HardenReport -Code 1 -Failure 'RemoteRegistry backup failed; service changes withheld'
+        }
+        else {
+            $query = & $sc query RemoteRegistry 2>&1 | Out-String
+            Add-Content -LiteralPath $serviceBackup -Value $query -Encoding Default
+            if ($LASTEXITCODE -ne 0) {
+                $env:SKIP_SERVICES = '1'
+                Write-HardenReport -Code 1 -Failure 'RemoteRegistry backup failed; service changes withheld'
+            }
+        }
+    }
+
+    $capture = Save-HardenPowerShellState
+    if ($capture -ne 0) {
+        Write-HardenReport -Code 1 -Failure 'Some PowerShell state could not be captured; affected changes withheld'
+    }
+    if (-not (Test-Path -LiteralPath (Join-Path $script:BackupDir 'Get-MpPreference.saved'))) { $env:SKIP_DEFENDER = '1' }
+    if (-not (Test-Path -LiteralPath (Join-Path $script:BackupDir 'Local users.saved'))) { $env:SKIP_GUEST = '1' }
+    if (-not (Test-HardenSkip 'NETBIOS')) {
+        $reg = Join-Path $env:SystemRoot 'System32\reg.exe'
+        $netbiosBackup = Join-Path $script:BackupDir 'netbios_before.reg'
+        $code = Invoke-HardenNative -FilePath $reg -ArgumentList @('export', 'HKLM\SYSTEM\CurrentControlSet\Services\NetBT\Parameters\Interfaces', $netbiosBackup, '/y')
+        if ($code -ne 0) {
+            $env:SKIP_NETBIOS = '1'
+            Write-HardenReport -Code 1 -Failure 'NetBIOS backup failed; adapter changes withheld'
+        }
+    }
+
+    if (Test-HardenSkip 'RESTORE') {
+        Add-HardenSkip 'System restore point'
+    }
+    else {
+        Write-HardenLog '[*] Creating system restore point...'
+        $restore = New-HardenRestorePoint
+        if ($restore -eq 0) {
+            Write-HardenReport -Code 0 -Success 'System restore point created'
+        }
+        else {
+            Write-HardenLog '[WARNING] No restore point was created (System Restore disabled, unsupported edition,'
+            Write-HardenLog 'or one already exists from the last 24 hours). The pre-change state'
+            Write-HardenLog 'capture was still taken.'
+        }
+    }
+
+    if (Test-HardenSkip 'UPDATE') {
+        Add-HardenSkip 'Windows Update policy'
+    }
+    else {
+        Write-HardenLog '[*] Configuring Windows Update...'
+        Set-HardenRegistryValue 'HKLM\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU' 'NoAutoUpdate' 'REG_DWORD' '0' 'Windows Update automatic updates enabled'
+        Set-HardenRegistryValue 'HKLM\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU' 'AUOptions' 'REG_DWORD' '4' 'Windows Update set to automatic download and scheduled install'
+        Set-HardenRegistryValue 'HKLM\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU' 'ScheduledInstallDay' 'REG_DWORD' '0' 'Windows Update install day set to every day'
+        Set-HardenRegistryValue 'HKLM\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU' 'ScheduledInstallTime' 'REG_DWORD' ([string]$script:UpdateHour) ('Windows Update install hour set to {0}' -f $script:UpdateHour)
+    }
+
+    if (Test-HardenSkip 'FIREWALL') {
+        Add-HardenSkip 'Windows Firewall'
+    }
+    else {
+        Write-HardenLog '[*] Verifying Windows Firewall is enabled...'
+        $netsh = Join-Path $env:SystemRoot 'System32\netsh.exe'
+        $code = Invoke-HardenNative -FilePath $netsh -ArgumentList @('advfirewall', 'set', 'allprofiles', 'state', 'on')
+        Write-HardenReport -Code $code -Success 'Windows Firewall enabled for all profiles' -Failure 'Failed to enable Windows Firewall'
+    }
+
+    if (Test-HardenSkip 'UAC') {
+        Add-HardenSkip 'User Account Control'
+    }
+    else {
+        Write-HardenLog '[*] Enabling User Account Control (UAC)...'
+        Set-HardenRegistryValue 'HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System' 'EnableLUA' 'REG_DWORD' '1' 'UAC enabled (restart required if it was off)'
+        Set-HardenRegistryValue 'HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System' 'ConsentPromptBehaviorAdmin' 'REG_DWORD' '2' 'UAC admin prompt set to consent on the secure desktop'
+    }
+
+    if (Test-HardenSkip 'DEFENDER') {
+        Add-HardenSkip 'Microsoft Defender'
+    }
+    else {
+        Write-HardenLog '[*] Configuring Windows Defender...'
+        $env:WR_DEFENDER_CAPTURE = Join-Path $script:BackupDir 'Get-MpPreference.saved'
+        $defender = Set-HardenDefender
+        if ($defender -eq 3) {
+            Add-HardenSkip 'Microsoft Defender (engine disabled or passive because another antivirus is active)'
+        }
+        else {
+            Write-HardenReport -Code $defender -Success 'Windows Defender settings applied and verified' -Failure 'Windows Defender settings were not fully applied (see log)'
+        }
+    }
+
+    if (Test-HardenSkip 'SMB') {
+        Add-HardenSkip 'SMB1 hardening'
+    }
+    else {
+        Write-HardenLog '[*] Hardening SMB protocol...'
+        $smbSaved = Join-Path $script:BackupDir 'Get-SmbServerConfiguration.saved'
+        $smbCode = 1
+        if (Test-Path -LiteralPath $smbSaved) {
+            $smbCode = Disable-HardenSmb1Server
+        }
+        if ($smbCode -eq 0) {
+            Write-HardenReport -Code 0 -Success 'SMB1 server protocol disabled'
+        }
+        else {
+            if (Test-Path -LiteralPath $smbSaved) {
+                Write-HardenLog ('[WARNING] Set-SmbServerConfiguration failed (exit code {0}); trying registry fallback...' -f $smbCode)
+            }
+            Set-HardenRegistryValue 'HKLM\SYSTEM\CurrentControlSet\Services\LanmanServer\Parameters' 'SMB1' 'REG_DWORD' '0' 'SMB1 server disabled via registry (restart required)'
+        }
+        $featureSaved = Join-Path $script:BackupDir 'SMB1Protocol optional feature.saved'
+        if (Test-Path -LiteralPath $featureSaved) {
+            Write-HardenLog '[*] Checking the SMB1Protocol optional feature (this can take a minute)...'
+            $feature = Disable-HardenSmb1Feature
+            Write-HardenReport -Code $feature -Success 'SMB1 client feature checked (disabled if it was present)' -Failure 'Could not check or disable the SMB1Protocol optional feature (see log)'
+        }
+    }
+
+    if (Test-HardenSkip 'NETWORK') {
+        Add-HardenSkip 'Network security settings'
+    }
+    else {
+        Write-HardenLog '[*] Configuring network security settings...'
+        Set-HardenRegistryValue 'HKLM\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters' 'EnableICMPRedirect' 'REG_DWORD' '0' 'ICMP redirects disabled'
+        Set-HardenRegistryValue 'HKLM\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters' 'DisableIPSourceRouting' 'REG_DWORD' '2' 'IPv4 source routing disabled'
+        Set-HardenRegistryValue 'HKLM\SYSTEM\CurrentControlSet\Services\Tcpip6\Parameters' 'DisableIPSourceRouting' 'REG_DWORD' '2' 'IPv6 source routing disabled'
+    }
+
+    if (Test-HardenSkip 'PSLOG') {
+        Add-HardenSkip 'PowerShell logging'
+    }
+    else {
+        Write-HardenLog '[*] Configuring PowerShell security...'
+        Set-HardenRegistryValue 'HKLM\SOFTWARE\Policies\Microsoft\Windows\PowerShell\ScriptBlockLogging' 'EnableScriptBlockLogging' 'REG_DWORD' '1' 'PowerShell script block logging enabled'
+        Set-HardenRegistryValue 'HKLM\SOFTWARE\Policies\Microsoft\Windows\PowerShell\ModuleLogging' 'EnableModuleLogging' 'REG_DWORD' '1' 'PowerShell module logging enabled'
+        Set-HardenRegistryValue 'HKLM\SOFTWARE\Policies\Microsoft\Windows\PowerShell\ModuleLogging\ModuleNames' '*' 'REG_SZ' '*' 'PowerShell module logging set to cover all modules'
+    }
+
+    if (Test-HardenSkip 'GUEST') {
+        Add-HardenSkip 'Guest account'
+    }
+    else {
+        Write-HardenLog '[*] Disabling Guest account...'
+        $guest = Disable-HardenGuest
+        Write-HardenReport -Code $guest -Success 'Guest account disabled (or already disabled)' -Failure 'Failed to disable the Guest account (not supported on domain controllers)'
+    }
+
+    if (Test-HardenSkip 'LLMNR') {
+        Add-HardenSkip 'LLMNR'
+    }
+    else {
+        Write-HardenLog '[*] Disabling LLMNR...'
+        Set-HardenRegistryValue 'HKLM\SOFTWARE\Policies\Microsoft\Windows NT\DNSClient' 'EnableMulticast' 'REG_DWORD' '0' 'LLMNR disabled'
+    }
+
+    if (Test-HardenSkip 'NETBIOS') {
+        Add-HardenSkip 'NetBIOS over TCP/IP'
+    }
+    else {
+        Write-HardenLog '[*] Disabling NetBIOS over TCP/IP...'
+        $netbios = Disable-HardenNetBt
+        Write-HardenReport -Code $netbios -Success 'NetBIOS over TCP/IP disabled on all interfaces (adapters added later keep their DHCP default)' -Failure 'Failed to disable NetBIOS on one or more adapters (see log)'
+    }
+
+    if (Test-HardenSkip 'SERVICES') {
+        Add-HardenSkip 'Service hardening'
+    }
+    else {
+        Write-HardenLog '[*] Disabling unnecessary services...'
+        $remote = Disable-HardenRemoteRegistry
+        Write-HardenReport -Code $remote -Success 'RemoteRegistry is disabled and stopped' -Failure 'Could not disable and stop RemoteRegistry'
+    }
+
+    if ($script:WarnCount -gt 0) { $script:ExitCode = 2 }
+    Write-HardenLog '+=====================+'
+    Write-HardenLog '+ Hardening Complete! +'
+    Write-HardenLog '+=====================+'
+    Write-HardenLog ('[*] Result: {0} succeeded, {1} failed, {2} skipped. Exit code {3}.' -f $script:OkCount, $script:WarnCount, $script:SkipCount, $script:ExitCode)
+    Write-HardenLog ('[*] Log: {0}' -f $script:LogFile)
+    Write-HardenLog ('[*] Prior values and exports: {0}' -f $script:BackupDir)
+    Write-HardenLog 'IMPORTANT: Restart the computer for all changes to take effect (UAC, SMB1, NetBIOS).'
+    return $script:ExitCode
+}
+
+if ($MyInvocation.InvocationName -ne '.') {
+    try {
+        exit (Invoke-WindowsHardening)
+    }
+    catch {
+        Write-Host ('ERROR: {0}' -f $_.Exception.Message)
+        exit 1
+    }
+}

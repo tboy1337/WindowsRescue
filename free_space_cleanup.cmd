@@ -4,6 +4,7 @@ setlocal EnableExtensions DisableDelayedExpansion
 set "ERRORLEVEL="
 set "NODEFAULTCURRENTDIRECTORYINEXEPATH=1"
 cd /d "%SystemRoot%\System32" || exit /b 1
+set "WR_SELF=%~f0"
 set "WR_LEVEL=mid"
 if /i "%~1"=="quick" (
     set "WR_LEVEL=quick"
@@ -41,558 +42,608 @@ if errorlevel 1 (
 )
 
 :admin_ok
-rem Do not execute elevated helpers from user-writable %TEMP%.
-set "WR_DIR=%SystemRoot%\Logs\WindowsRescue_stage_%RANDOM%_%RANDOM%"
-md "%WR_DIR%" || exit /b 1
-set "WR_PS1=%WR_DIR%\run.ps1"
-call :write_ps1
+call :resolve_powershell
+if errorlevel 1 exit /b 1
+call :stage_payload
+if errorlevel 1 exit /b 1
+call :extract_payload
 if errorlevel 1 goto :failed_write
-"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -ExecutionPolicy RemoteSigned -File "%WR_PS1%" %WR_LEVEL%
+"%PSEXE%" -NoLogo -NoProfile -ExecutionPolicy RemoteSigned -File "%WR_PS1%" %WR_LEVEL%
 set "RC=%ERRORLEVEL%"
 goto :cleanup
-
-:failed_write
-set "RC=1"
-
-:cleanup
-if exist "%WR_PS1%" del /f /q "%WR_PS1%"
-rd "%WR_DIR%" || exit /b 1
-exit /b %RC%
 
 :preview
 echo Dry run %WR_LEVEL%: run selected Disk Cleanup handlers on all drives; default Temp folders are cleaned directly. No changes or restart requested.
 exit /b 0
 
+rem Honor WINDOWSRESCUE_EXTRACT without running the payload.
 :extract
 rem The extraction gate requires this caller-supplied path.
 rem LINT:IGNORE E006
 set "WR_PS1=%WINDOWSRESCUE_EXTRACT%"
-goto :write_ps1
+set "WR_DIR="
+call :resolve_powershell
+if errorlevel 1 exit /b 1
+call :extract_payload
+exit /b %ERRORLEVEL%
 
-rem Write the embedded PowerShell script to WR_PS1 and return its write status.
-:write_ps1
-(
-echo(# Disk Cleanup for a saved profile. Rollback, previous versions, and driver packages are not selected.
-echo(param^(
-echo(    [Parameter^(Position = 0^)]
-echo(    [ValidateSet^('quick', 'mid', 'max'^)]
-echo(    [string]$Level = 'mid',
-echo(    [Alias^('WhatIf'^)][switch]$DryRun
-echo(^)
-echo(
-echo($ErrorActionPreference = 'Stop'
-echo(
-echo(function Write-RescueLog {
-echo(    param^([string]$LevelName, [string]$Message^)
-echo(    $line = '{0} [{1}] {2}' -f ^(Get-Date -Format 'yyyy-MM-dd HH:mm:ss'^), $LevelName, $Message
-echo(    Write-Host $line
-echo(    if ^($script:RescueLog^) {
-echo(        Add-Content -LiteralPath $script:RescueLog -Value $line -Encoding UTF8
-echo(    }
-echo(}
-echo(
-echo(function Open-TempDirectory {
-echo(    param^([string]$Path^)
-echo(    if ^(-not ^('WindowsRescue.DirectoryLock' -as [type]^)^) {
-echo(        $options = @{}
-echo(        if ^($PSVersionTable.PSEdition -eq 'Desktop'^) {
-echo(            # Windows PowerShell invokes the CodeDOM compiler. Keep transient
-echo(            # compiler inputs and outputs out of the user's writable TEMP.
-echo(            $compiler = New-Object CodeDom.Compiler.CompilerParameters
-echo(            $compiler.GenerateInMemory = $true
-echo(            $compiler.TempFiles = New-Object CodeDom.Compiler.TempFileCollection^(
-echo(                [IO.Path]::GetDirectoryName^($script:RescueLog^), $false^)
-echo(            $options.CompilerParameters = $compiler
-echo(        }
-echo(        Add-Type @options -TypeDefinition @'
-echo(using System;
-echo(using System.Runtime.InteropServices;
-echo(using Microsoft.Win32.SafeHandles;
-echo(namespace WindowsRescue {
-echo(    public static class DirectoryLock {
-echo(        [DllImport^(^"kernel32.dll^", CharSet = CharSet.Unicode, SetLastError = true^)]
-echo(        public static extern SafeFileHandle CreateFile^(string path, uint access, uint share,
-echo(            IntPtr security, uint disposition, uint flags, IntPtr template^);
-echo(    }
-echo(}
-echo('@
-echo(    }
-echo(    # Open the entry itself, not its target. Deny rename, deletion and write
-echo(    # handles until every operation below this directory is complete.
-echo(    # FILE_LIST_DIRECTORY participates in share checks; opening only for
-echo(    # attribute access does not reliably pin the directory against renames.
-echo(    $handle = [WindowsRescue.DirectoryLock]::CreateFile^($Path, 0x81, 1, [IntPtr]::Zero, 3, 0x02200000, [IntPtr]::Zero^)
-echo(    if ^($handle.IsInvalid^) {
-echo(        $errorCode = [Runtime.InteropServices.Marshal]::GetLastWin32Error^(^)
-echo(        $handle.Dispose^(^)
-echo(        throw ^"Cannot lock $Path ^(Win32 $errorCode^).^"
-echo(    }
-echo(    try {
-echo(        $attributes = [IO.File]::GetAttributes^($Path^)
-echo(        if ^(^($attributes -band [IO.FileAttributes]::ReparsePoint^) -or -not ^($attributes -band [IO.FileAttributes]::Directory^)^) {
-echo(            throw ^"Not an ordinary directory: $Path^"
-echo(        }
-echo(        return $handle
-echo(    }
-echo(    catch { $handle.Dispose^(^); throw }
-echo(}
-echo(
-echo(function Remove-TempChild {
-echo(    param^([string]$Path^)
-echo(    $failed = 0
-echo(    foreach ^($entry in [IO.Directory]::GetFileSystemEntries^($Path^)^) {
-echo(        try {
-echo(            if ^([IO.Path]::GetFileName^($entry^) -match '[. ]$'^) { throw 'Ambiguous Win32 name.' }
-echo(            $attributes = [IO.File]::GetAttributes^($entry^)
-echo(            if ^($attributes -band [IO.FileAttributes]::ReparsePoint^) {
-echo(                $failed++
-echo(                Write-RescueLog -LevelName 'INFO' -Message ^"Skipped reparse point: $entry^"
-echo(                continue
-echo(            }
-echo(            if ^($attributes -band [IO.FileAttributes]::Directory^) {
-echo(                $handle = Open-TempDirectory $entry
-echo(                try { $failed += Remove-TempChild $entry } finally { $handle.Dispose^(^) }
-echo(                # Never recursively remove a directory. Retained links or
-echo(                # newly-created children cause this operation to fail closed.
-echo(                [IO.Directory]::Delete^($entry, $false^)
-echo(            }
-echo(            else { [IO.File]::Delete^($entry^) }
-echo(        }
-echo(        catch {
-echo(            $failed++
-echo(            Write-RescueLog -LevelName 'WARN' -Message ^"Kept ${entry}: $^($_.Exception.Message^)^"
-echo(        }
-echo(    }
-echo(    return $failed
-echo(}
-echo(
-echo(function Test-TempRootPath {
-echo(    param^([string]$Path^)
-echo(    return ^($Path -match '^^[A-Za-z]:\\' -and [IO.Path]::GetFullPath^($Path^) -eq $Path -and $Path.Length -gt 3^)
-echo(}
-echo(
-echo(function Remove-TempContent {
-echo(    param^([Parameter^(Mandatory^)][string]$Path^)
-echo(    if ^(-not ^(Test-TempRootPath $Path^)^) {
-echo(        throw ^"Refusing ambiguous or root temp path: $Path^"
-echo(    }
-echo(    try { $null = [IO.File]::GetAttributes^($Path^) }
-echo(    catch [IO.DirectoryNotFoundException], [IO.FileNotFoundException] {
-echo(        Write-RescueLog -LevelName 'INFO' -Message ^"Temp folder is not present: $Path^"
-echo(        return 0
-echo(    }
-echo(    $locks = New-Object 'System.Collections.Generic.Stack[System.IDisposable]'
-echo(    $parent = [IO.Path]::GetPathRoot^($Path^)
-echo(    try {
-echo(        foreach ^($segment in $Path.Substring^(3^).Split^('\'^)^) {
-echo(            if ^(-not $segment -or $segment -match '[. ]$^|:'^) { throw 'Invalid temp path segment.' }
-echo(            $parent = [IO.Path]::Combine^($parent, $segment^)
-echo(            $locks.Push^(^(Open-TempDirectory $parent^)^)
-echo(        }
-echo(        $failed = Remove-TempChild $Path
-echo(    }
-echo(    finally { while ^($locks.Count^) { $locks.Pop^(^).Dispose^(^) } }
-echo(    Write-RescueLog -LevelName 'INFO' -Message ^"Finished $Path. $failed item^(s^) were in use or protected. The folder itself was kept.^"
-echo(    return $failed
-echo(}
-echo(
-echo(if ^($MyInvocation.InvocationName -eq '.'^) { return }
-echo(if ^($DryRun^) {
-echo(    Write-Host ^"Dry run: $Level cleanup profile across all drives. Component store, default user, and Windows Temp directories are cleaned directly. No registry or file changes.^"
-echo(    exit 0
-echo(}
-echo($dir = Join-Path ^([Environment]::GetFolderPath^('Windows'^)^) 'Logs\WindowsRescue'
-echo(if ^(-not ^(Test-Path -LiteralPath $dir^)^) {
-echo(    New-Item -ItemType Directory -Path $dir -Force ^| Out-Null
-echo(}
-echo($script:RescueLog = Join-Path $dir ^('freespace_{0}_{1}.log' -f $Level, ^(Get-Date -Format 'yyyyMMdd_HHmmss'^)^)
-echo(
-echo($categories = @^(
-echo(    'Active Setup Temp Folders',
-echo(    'BranchCache',
-echo(    'Diagnostic Data Viewer database files',
-echo(    'Old ChkDsk Files',
-echo(    'RetailDemo Offline Content',
-echo(    'Service Pack Cleanup',
-echo(    'Setup Log Files',
-echo(    'System error memory dump files',
-echo(    'System error minidump files',
-echo(    'Temporary Setup Files',
-echo(    'Temporary Sync Files',
-echo(    'Update Cleanup',
-echo(    'Windows Error Reporting Files',
-echo(    'Windows Upgrade Log Files'
-echo(^)
-echo($base = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\VolumeCaches'
-echo(function Invoke-CleanupProfile {
-echo(    param^([string]$Base, [string[]]$Categories^)
-echo(    $handlers = @^(Get-ChildItem -LiteralPath $Base -ErrorAction Stop^)
-echo(    $used = @^($handlers ^| ForEach-Object { $_.GetValueNames^(^) }^)
-rem LINT:IGNORE S019
-echo(    $first = Get-Random -Minimum 1 -Maximum 10000
-rem LINT:IGNORE S019
-echo(    for ^($i = 0; $i -lt 9999; $i++^) {
-rem LINT:IGNORE S019
-echo(        $profileNumber = 1 + ^(^($first - 1 + $i^) %% 9999^)
-echo(        $flag = 'StateFlags{0:D4}' -f $profileNumber
-echo(        if ^($flag -notin $used^) { break }
-echo(    }
-rem LINT:IGNORE S019
-echo(    if ^($i -eq 9999^) { throw 'No unused Disk Cleanup profile.' }
-echo(    $written = New-Object 'System.Collections.Generic.List[string]'
-echo(    $selected = 0
-echo(    try {
-echo(        foreach ^($handler in $handlers^) {
-echo(            # Missing profile flags fall back to the handler's default StateFlags,
-echo(            # which re-enables unselected cleanmgr handlers and can hang the run.
-echo(            # Keep every handler off until its own cleanmgr pass.
-echo(            if ^($handler.PSChildName -in $Categories^) { $selected++ }
-echo(            Write-CleanupHandlerFlag -Path $handler.PSPath -Flag $flag -Value 0
-echo(            $written.Add^($handler.PSPath^)
-echo(        }
-echo(        if ^(-not $selected^) { throw 'No configured Disk Cleanup handlers are installed.' }
-echo(        # A combined /sagerun hangs on this class of machine even when every
-echo(        # selected handler completes alone. Run one handler per cleanmgr pass.
-echo(        Write-RescueLog -LevelName 'INFO' -Message ^"Running $flag across all drives ^($selected handlers, one at a time^).^"
-echo(        $failures = New-Object 'System.Collections.Generic.List[string]'
-echo(        foreach ^($handler in $handlers^) {
-echo(            if ^($handler.PSChildName -notin $Categories^) { continue }
-echo(            try {
-echo(                Invoke-CleanupHandler -HandlerPath $handler.PSPath -HandlerName $handler.PSChildName -Flag $flag -ProfileNumber $profileNumber
-echo(            }
-echo(            catch {
-echo(                $failures.Add^($handler.PSChildName^)
-echo(                Write-RescueLog -LevelName 'WARN' -Message $_.Exception.Message
-echo(            }
-echo(        }
-echo(        if ^($failures.Count^) { throw ^(^"Disk Cleanup failed for: {0}.^" -f ^($failures -join ', '^)^) }
-echo(        return 0
-echo(    }
-echo(    finally {
-echo(        $errors = @^(^)
-echo(        foreach ^($key in $written^) {
-echo(            Remove-ItemProperty -LiteralPath $key -Name $flag -ErrorAction Continue -ErrorVariable +errors
-echo(        }
-echo(        if ^($errors.Count^) { throw ^"Could not remove temporary profile $flag completely.^" }
-echo(    }
-echo(}
-echo(
-echo(function Write-CleanupHandlerFlag {
-echo(    param^(
-echo(        [Parameter^(Mandatory^)][string]$Path,
-echo(        [Parameter^(Mandatory^)][string]$Flag,
-echo(        [Parameter^(Mandatory^)][int]$Value
-echo(    ^)
-echo(    New-ItemProperty -LiteralPath $Path -Name $Flag -PropertyType DWord -Value $Value -Force -ErrorAction Stop ^| Out-Null
-echo(}
-echo(
-echo(function Invoke-CleanupHandler {
-echo(    param^(
-echo(        [Parameter^(Mandatory^)][string]$HandlerPath,
-echo(        [Parameter^(Mandatory^)][string]$HandlerName,
-echo(        [Parameter^(Mandatory^)][string]$Flag,
-echo(        [Parameter^(Mandatory^)][int]$ProfileNumber
-echo(    ^)
-echo(    Write-CleanupHandlerFlag -Path $HandlerPath -Flag $Flag -Value 2
-echo(    try {
-echo(        Write-RescueLog -LevelName 'INFO' -Message ^(^"Running {0} for {1}.^" -f $Flag, $HandlerName^)
-echo(        $cleanmgr = Join-Path ^([Environment]::SystemDirectory^) 'cleanmgr.exe'
-echo(        $process = Start-Process -FilePath $cleanmgr -ArgumentList ^"/sagerun:$ProfileNumber^" -PassThru -NoNewWindow
-echo(        # Cache the native handle before the process can exit. Without it,
-echo(        # Windows PowerShell leaves ExitCode empty and a failed run looks successful.
-echo(        $null = $process.Handle
-echo(        $code = Wait-CleanupProcess -Process $process -Name ^(^"Disk Cleanup ^({0}^)^" -f $HandlerName^) -StallSec 0x5A
-echo(        if ^($code -ne 0^) { throw ^(^"Disk Cleanup handler {0} failed with exit code {1}.^" -f $HandlerName, $code^) }
-echo(    }
-echo(    finally {
-echo(        Write-CleanupHandlerFlag -Path $HandlerPath -Flag $Flag -Value 0
-echo(    }
-echo(}
-echo(
-echo(function Stop-CleanupProcessTree {
-echo(    param^([Parameter^(Mandatory^)][int]$ProcessId^)
-echo(    $children = @^(Get-CimInstance -ClassName Win32_Process -Filter ^"ParentProcessId=$ProcessId^" -ErrorAction SilentlyContinue^)
-echo(    foreach ^($child in $children^) {
-echo(        Stop-CleanupProcessTree -ProcessId ^([int]$child.ProcessId^)
-echo(    }
-echo(    Stop-Process -Id $ProcessId -Force -ErrorAction Stop
-echo(}
-echo(
-echo(function Wait-CleanupProcess {
-echo(    param^(
-echo(        [Parameter^(Mandatory^)]$Process,
-echo(        [string]$Name = 'Disk Cleanup',
-echo(        [int]$TimeoutSec = 0xA8C,
-echo(        [int]$StallSec = 0x12C
-echo(    ^)
-echo(    $pollSec = 0x5
-echo(    Write-RescueLog -LevelName 'INFO' -Message ^(^"Waiting for {0} pid {1}; timeout {2}s, stall {3}s.^" -f $Name, $Process.Id, $TimeoutSec, $StallSec^)
-echo(    try { $null = $Process.Handle }
-echo(    catch { Write-RescueLog -LevelName 'WARN' -Message ^(^"Could not cache the {0} process handle: {1}^" -f $Name, $_.Exception.Message^) }
-echo(    $started = Get-Date
-echo(    $lastCpu = $Process.TotalProcessorTime
-echo(    $lastProgress = Get-Date
-echo(    while ^(-not $Process.HasExited^) {
-echo(        Start-Sleep -Seconds $pollSec
-echo(        $Process.Refresh^(^)
-echo(        if ^($Process.HasExited^) { break }
-echo(        if ^($Process.TotalProcessorTime -gt $lastCpu^) {
-echo(            $lastCpu = $Process.TotalProcessorTime
-echo(            $lastProgress = Get-Date
-echo(        }
-echo(        $elapsed = [int]^(^(Get-Date^) - $started^).TotalSeconds
-echo(        $stalled = [int]^(^(Get-Date^) - $lastProgress^).TotalSeconds
-echo(        if ^($elapsed -lt $TimeoutSec -and $stalled -lt $StallSec^) { continue }
-echo(        Write-RescueLog -LevelName 'WARN' -Message ^(^"{0} pid {1} stalled for {2}s after {3}s.^" -f $Name, $Process.Id, $stalled, $elapsed^)
-echo(        try { Stop-CleanupProcessTree -ProcessId $Process.Id }
-echo(        catch { Write-RescueLog -LevelName 'WARN' -Message ^(^"Could not stop hung {0}: {1}^" -f $Name, $_.Exception.Message^) }
-echo(        throw ^"$Name stopped responding after $elapsed seconds.^"
-echo(    }
-echo(    $Process.WaitForExit^(^)
-echo(    $Process.Refresh^(^)
-echo(    if ^(-not $Process.HasExited^) {
-echo(        throw ^"$Name exited without reporting a status.^"
-echo(    }
-echo(    if ^($null -eq $Process.ExitCode -or [string]$Process.ExitCode -eq ''^) {
-echo(        throw ^"$Name exited without an exit code.^"
-echo(    }
-echo(    Write-RescueLog -LevelName 'INFO' -Message ^(^"{0} pid {1} exited with code {2}.^" -f $Name, $Process.Id, $Process.ExitCode^)
-echo(    return [int]$Process.ExitCode
-echo(}
-echo(
-echo(function Invoke-ComponentStoreCleanup {
-echo(    $dism = Join-Path ^([Environment]::SystemDirectory^) 'dism.exe'
-echo(    Write-RescueLog -LevelName 'INFO' -Message 'Running DISM component store cleanup.'
-echo(    $process = Start-Process -FilePath $dism -ArgumentList '/Online', '/Cleanup-Image', '/StartComponentCleanup' -PassThru -NoNewWindow
-echo(    $null = $process.Handle
-echo(    return ^(Wait-CleanupProcess -Process $process -Name 'DISM component cleanup'^)
-echo(}
-echo(
-echo(function Clear-DefenderCleanupFolder {
-echo(    param^([string]$Base^)
-echo(    $key = Join-Path $Base 'Windows Defender'
-echo(    if ^(-not ^(Test-Path -LiteralPath $key^)^) {
-echo(        Write-RescueLog -LevelName 'INFO' -Message 'Windows Defender cleanup handler is not installed.'
-echo(        return 0
-echo(    }
-echo(    $folderValue = [string]^(Get-ItemProperty -LiteralPath $key -Name Folder -ErrorAction Stop^).Folder
-echo(    $failed = 0
-echo(    foreach ^($folder in @^($folderValue.Split^('^|'^) ^| Where-Object { $_ }^)^) {
-echo(        try { $failed += Remove-TempContent -Path $folder }
-echo(        catch {
-echo(            $failed++
-echo(            Write-RescueLog -LevelName 'WARN' -Message ^(^"Could not clean {0}: {1}^" -f $folder, $_.Exception.Message^)
-echo(        }
-echo(    }
-echo(    return $failed
-echo(}
-echo(
-echo(function Clear-ThumbnailCache {
-echo(    param^(
-echo(        [string]$ExplorerPath = ^(Join-Path ^([Environment]::GetFolderPath^('LocalApplicationData'^)^) 'Microsoft\Windows\Explorer'^)
-echo(    ^)
-echo(    if ^(-not ^(Test-Path -LiteralPath $ExplorerPath^)^) {
-echo(        Write-RescueLog -LevelName 'INFO' -Message ^"Thumbnail cache folder is not present: $ExplorerPath^"
-echo(        return 0
-echo(    }
-echo(    $failed = 0
-echo(    foreach ^($pattern in @^('thumbcache*.db', 'iconcache*.db'^)^) {
-echo(        foreach ^($file in @^(Get-ChildItem -LiteralPath $ExplorerPath -Filter $pattern -File -Force -ErrorAction Stop^)^) {
-echo(            try { Remove-Item -LiteralPath $file.FullName -Force -ErrorAction Stop }
-echo(            catch {
-echo(                $failed++
-echo(                Write-RescueLog -LevelName 'WARN' -Message ^(^"Kept {0}: {1}^" -f $file.FullName, $_.Exception.Message^)
-echo(            }
-echo(        }
-echo(    }
-echo(    foreach ^($name in @^('ThumbCacheToDelete', 'IconCacheToDelete'^)^) {
-echo(        $folder = Join-Path $ExplorerPath $name
-echo(        if ^(-not ^(Test-Path -LiteralPath $folder^)^) { continue }
-echo(        try { $failed += Remove-TempContent -Path $folder }
-echo(        catch {
-echo(            $failed++
-echo(            Write-RescueLog -LevelName 'WARN' -Message ^(^"Could not clean {0}: {1}^" -f $folder, $_.Exception.Message^)
-echo(        }
-echo(        try {
-echo(            if ^(-not @^(Get-ChildItem -LiteralPath $folder -Force -ErrorAction Stop^).Count^) {
-echo(                Remove-Item -LiteralPath $folder -Force -ErrorAction Stop
-echo(            }
-echo(        }
-echo(        catch {
-echo(            Write-RescueLog -LevelName 'WARN' -Message ^(^"Kept {0}: {1}^" -f $folder, $_.Exception.Message^)
-echo(        }
-echo(    }
-echo(    return $failed
-echo(}
-echo(
-echo(function Invoke-TempRootCleanup {
-echo(    param^([string[]]$Roots^)
-echo(    $failed = 0
-echo(    foreach ^($root in ^($Roots ^| Select-Object -Unique^)^) {
-echo(        try { $failed += Remove-TempContent -Path $root }
-echo(        catch {
-echo(            $failed++
-echo(            Write-RescueLog -LevelName 'WARN' -Message ^"Could not clean ${root}: $^($_.Exception.Message^)^"
-echo(        }
-echo(    }
-echo(    return $failed
-echo(}
-echo(
-echo(function Clear-D3DShaderCache {
-echo(    param^(
-echo(        [string]$CachePath = ^(Join-Path ^([Environment]::GetFolderPath^('LocalApplicationData'^)^) 'D3DSCache'^)
-echo(    ^)
-echo(    if ^(-not ^(Test-Path -LiteralPath $CachePath^)^) {
-echo(        Write-RescueLog -LevelName 'INFO' -Message ^"D3D shader cache is not present: $CachePath^"
-echo(        return 0
-echo(    }
-echo(    try { return ^(Remove-TempContent -Path $CachePath^) }
-echo(    catch {
-echo(        Write-RescueLog -LevelName 'WARN' -Message ^(^"Could not clean {0}: {1}^" -f $CachePath, $_.Exception.Message^)
-echo(        return 1
-echo(    }
-echo(}
-echo(
-echo(function Clear-DownloadedProgramFolder {
-echo(    param^(
-echo(        [string]$FolderPath = ^(Join-Path ^([Environment]::GetFolderPath^('Windows'^)^) 'Downloaded Program Files'^)
-echo(    ^)
-echo(    if ^(-not ^(Test-Path -LiteralPath $FolderPath^)^) {
-echo(        Write-RescueLog -LevelName 'INFO' -Message ^"Downloaded Program Files is not present: $FolderPath^"
-echo(        return 0
-echo(    }
-echo(    try { return ^(Remove-TempContent -Path $FolderPath^) }
-echo(    catch {
-echo(        Write-RescueLog -LevelName 'WARN' -Message ^(^"Could not clean {0}: {1}^" -f $FolderPath, $_.Exception.Message^)
-echo(        return 1
-echo(    }
-echo(}
-echo(
-echo(function Clear-InternetCacheFolder {
-echo(    param^(
-echo(        [string]$CachePath = ^(Join-Path ^([Environment]::GetFolderPath^('LocalApplicationData'^)^) 'Microsoft\Windows\INetCache'^)
-echo(    ^)
-echo(    if ^(-not ^(Test-Path -LiteralPath $CachePath^)^) {
-echo(        Write-RescueLog -LevelName 'INFO' -Message ^"Internet cache is not present: $CachePath^"
-echo(        return 0
-echo(    }
-echo(    try { return ^(Remove-TempContent -Path $CachePath^) }
-echo(    catch {
-echo(        Write-RescueLog -LevelName 'WARN' -Message ^(^"Could not clean {0}: {1}^" -f $CachePath, $_.Exception.Message^)
-echo(        return 1
-echo(    }
-echo(}
-echo(
-echo(function Clear-DeliveryOptimizationCache {
-echo(    param^(
-echo(        [string]$CachePath = ^(Join-Path ^([Environment]::GetFolderPath^('Windows'^)^) 'ServiceProfiles\NetworkService\AppData\Local\Microsoft\Windows\DeliveryOptimization\Cache'^)
-echo(    ^)
-echo(    $cmd = Get-Command -Name 'Delete-DeliveryOptimizationCache' -ErrorAction SilentlyContinue
-echo(    if ^($null -ne $cmd^) {
-echo(        try {
-echo(            Delete-DeliveryOptimizationCache -Force -ErrorAction Stop
-echo(            Write-RescueLog -LevelName 'INFO' -Message 'Cleared the Delivery Optimization cache.'
-echo(            return 0
-echo(        }
-echo(        catch {
-echo(            Write-RescueLog -LevelName 'WARN' -Message ^(^"Delete-DeliveryOptimizationCache failed: {0}^" -f $_.Exception.Message^)
-echo(        }
-echo(    }
-echo(    if ^(-not ^(Test-Path -LiteralPath $CachePath^)^) {
-echo(        Write-RescueLog -LevelName 'INFO' -Message ^"Delivery Optimization cache is not present: $CachePath^"
-echo(        return 0
-echo(    }
-echo(    try { return ^(Remove-TempContent -Path $CachePath^) }
-echo(    catch {
-echo(        Write-RescueLog -LevelName 'WARN' -Message ^(^"Could not clean {0}: {1}^" -f $CachePath, $_.Exception.Message^)
-echo(        return 1
-echo(    }
-echo(}
-echo(
-echo(function Clear-RecycleBinContent {
-echo(    try {
-echo(        Clear-RecycleBin -Force -ErrorAction Stop
-echo(        Write-RescueLog -LevelName 'INFO' -Message 'Cleared the Recycle Bin.'
-echo(        return 0
-echo(    }
-echo(    catch {
-echo(        $message = [string]$_.Exception.Message
-echo(        if ^($message -match '^(?i^)empty^|no items^|cannot find'^) {
-echo(            Write-RescueLog -LevelName 'INFO' -Message 'Recycle Bin is already empty.'
-echo(            return 0
-echo(        }
-echo(        Write-RescueLog -LevelName 'WARN' -Message ^(^"Could not clear the Recycle Bin: {0}^" -f $message^)
-echo(        return 1
-echo(    }
-echo(}
-echo(
-echo(function Invoke-SelectedCleanup {
-echo(    param^([string]$Level, [string]$Base, [string[]]$Categories, [string]$TempPath = $env:TEMP, [string]$TmpPath = $env:TMP^)
-echo(    $userTemp = Join-Path ^([Environment]::GetFolderPath^('UserProfile'^)^) 'AppData\Local\Temp'
-echo(    $systemTemp = Join-Path ^([IO.Directory]::GetParent^([Environment]::SystemDirectory^).FullName^) 'Temp'
-echo(    $defaultTemp = $TempPath -and $TempPath.TrimEnd^('\'^) -eq $userTemp
-echo(    $defaultTmp = $TmpPath -and $TmpPath.TrimEnd^('\'^) -eq $userTemp
-echo(    if ^(-not ^($defaultTemp -and $defaultTmp^)^) {
-echo(        # The installed handler may expand either variable, independently
-echo(        # of the explicit temp walker. Avoid registering it in this run.
-echo(        $categories = @^($categories ^| Where-Object { $_ -ne 'Temporary Files' }^)
-echo(        Write-RescueLog -LevelName 'WARN' -Message 'Skipping Temporary Files handler because TEMP or TMP is non-default.'
-echo(    }
-echo(    $cleanupError = $null
-echo(    $code = 0
-echo(    try { $code = Invoke-CleanupProfile -Base $Base -Categories $categories }
-echo(    catch { $cleanupError = $_ }
-echo(    # DISM StartComponentCleanup complements the Update Cleanup handler.
-echo(    try {
-echo(        $dismCode = Invoke-ComponentStoreCleanup
-echo(        if ^($dismCode -ne 0^) { throw ^"DISM component cleanup failed with exit code $dismCode.^" }
-echo(    }
-echo(    catch {
-echo(        if ^($null -eq $cleanupError^) { $cleanupError = $_ }
-echo(        else { Write-RescueLog -LevelName 'WARN' -Message $_.Exception.Message }
-echo(    }
-echo(    # Inbox Windows Defender, Thumbnail Cache, D3D Shader Cache,
-echo(    # Downloaded Program Files, Temporary Files, Internet Cache Files,
-echo(    # Delivery Optimization Files, Recycle Bin, and Language Pack
-echo(    # handlers can hang inside cleanmgr. Remove the same files directly
-echo(    # instead of selecting those handlers. The Language Pack handler is
-echo(    # skipped because it can hang; unused language resources are left.
-echo(    $null = Clear-DefenderCleanupFolder -Base $Base
-echo(    $null = Clear-ThumbnailCache
-echo(    $null = Clear-D3DShaderCache
-echo(    $null = Clear-DownloadedProgramFolder
-echo(    $null = Clear-InternetCacheFolder
-echo(    $null = Clear-DeliveryOptimizationCache
-echo(    $null = Clear-RecycleBinContent
-echo(    $roots = @^($systemTemp^)
-echo(    $systemTempRoot = Join-Path ^([IO.Directory]::GetParent^([Environment]::SystemDirectory^).FullName^) 'SystemTemp'
-echo(    if ^(Test-Path -LiteralPath $systemTempRoot^) { $roots += $systemTempRoot }
-echo(    if ^($defaultTemp^) { $roots += $userTemp }
-echo(    else { Write-RescueLog -LevelName 'WARN' -Message ^"Skipping non-default user TEMP: $TempPath^" }
-echo(    $tempFailed = Invoke-TempRootCleanup $roots
-echo(    if ^($tempFailed -ne 0^) {
-echo(        Write-RescueLog -LevelName 'WARN' -Message ^(^"{0} Temp item^(s^) were in use or protected.^" -f $tempFailed^)
-echo(    }
-echo(    Write-RescueLog -LevelName 'INFO' -Message ^(^"Direct cleanup finished for level {0}.^" -f $Level^)
-echo(    if ^($null -ne $cleanupError^) { throw $cleanupError }
-echo(    if ^($code -ne 0^) { throw ^"Disk Cleanup failed with exit code $code.^" }
-echo(}
-echo(
-echo($mutex = New-Object Threading.Mutex^($false, 'Global\WindowsRescue_CleanupProfile'^)
-echo($held = $false
-echo(try {
-echo(    try { $held = $mutex.WaitOne^(0^) } catch [Threading.AbandonedMutexException] { $held = $true }
-echo(    if ^(-not $held^) { throw 'Another WindowsRescue cleanup is running.' }
-echo(    Invoke-SelectedCleanup -Level $Level -Base $base -Categories $categories
-echo(}
-echo(finally {
-echo(    if ^($held^) { $mutex.ReleaseMutex^(^) }
-echo(    $mutex.Dispose^(^)
-echo(}
-echo(
-echo(Write-RescueLog -LevelName 'INFO' -Message ^(^"Log: {0}^" -f $script:RescueLog^)
-echo(exit 0
-) > "%WR_PS1%"
+
+rem Resolve 64-bit Windows PowerShell, including Sysnative on WoW64.
+:resolve_powershell
+set "PSEXE=%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe"
+if defined PROCESSOR_ARCHITEW6432 set "PSEXE=%SystemRoot%\Sysnative\WindowsPowerShell\v1.0\powershell.exe"
+if exist "%PSEXE%" exit /b 0
+echo ERROR: Windows PowerShell was not found.
+exit /b 1
+
+rem Create a unique staging directory for the extracted payload.
+:stage_payload
+set "WR_DIR="
+set "WR_STAGE_ROOT=%LOCALAPPDATA%\WindowsRescue"
+"%SystemRoot%\System32\fltmc.exe" >nul 2>&1
+if not errorlevel 1 set "WR_STAGE_ROOT=%SystemRoot%\Logs"
+if /i "%WR_STAGE_ROOT%"=="%SystemRoot%\Logs" goto :stage_pick_dir
+"%SystemRoot%\System32\net.exe" session >nul 2>&1
+if not errorlevel 1 set "WR_STAGE_ROOT=%SystemRoot%\Logs"
+
+:stage_pick_dir
+if /i "%WR_STAGE_ROOT%"=="%SystemRoot%\Logs" goto :stage_elevated
+if not exist "%WR_STAGE_ROOT%" md "%WR_STAGE_ROOT%"
+if exist "%WR_STAGE_ROOT%" goto :stage_user
+echo ERROR: Could not create a writable staging directory.
+exit /b 1
+
+:stage_user
+set "WR_DIR=%WR_STAGE_ROOT%\stage_%RANDOM%_%RANDOM%"
+goto :stage_make
+
+:stage_elevated
+set "WR_DIR=%WR_STAGE_ROOT%\WindowsRescue_stage_%RANDOM%_%RANDOM%"
+
+:stage_make
+md "%WR_DIR%"
+if not errorlevel 1 goto :stage_ready
+echo ERROR: Could not create a writable staging directory.
+exit /b 1
+
+:stage_ready
+set "WR_PS1=%WR_DIR%\run.ps1"
+exit /b 0
+
+
+rem Extract the marked payload into WR_PS1 with CreateNew.
+:extract_payload
+set "WR_SELF=%~f0"
+"%PSEXE%" -NoLogo -NoProfile -NonInteractive -Command "$ErrorActionPreference = 'Stop'; $self = $env:WR_SELF; if ([string]::IsNullOrWhiteSpace($self) -or -not [IO.File]::Exists($self)) { throw 'The launcher path is missing.' }; $bytes = [IO.File]::ReadAllBytes($self); for ($i = 0; $i -lt $bytes.Length; $i++) { if ($bytes[$i] -eq 10 -and ($i -eq 0 -or $bytes[$i - 1] -ne 13)) { throw 'The launcher must use CRLF line endings.' } }; $marker = [Text.Encoding]::ASCII.GetBytes([string]([char]13 + [char]10 + ':WR_PAYLOAD' + [char]13 + [char]10)); $offset = -1; for ($i = 0; $i -le ($bytes.Length - $marker.Length); $i++) { $ok = $true; for ($j = 0; $j -lt $marker.Length; $j++) { if ($bytes[$i + $j] -ne $marker[$j]) { $ok = $false; break } }; if ($ok) { $offset = $i } }; if ($offset -lt 0) { throw 'Invalid embedded payload' }; $dest = $env:WR_PS1; if (-not [string]::IsNullOrWhiteSpace($env:WINDOWSRESCUE_EXTRACT)) { $dest = $env:WINDOWSRESCUE_EXTRACT }; if ([string]::IsNullOrWhiteSpace($dest)) { throw 'The payload destination is missing.' }; if ([string]::IsNullOrWhiteSpace($env:WINDOWSRESCUE_EXTRACT) -and -not [string]::IsNullOrWhiteSpace($env:WR_DIR)) { $acl = New-Object System.Security.AccessControl.DirectorySecurity; $acl.SetAccessRuleProtection($true, $false); $inherit = [System.Security.AccessControl.InheritanceFlags]'ContainerInherit,ObjectInherit'; $none = [System.Security.AccessControl.PropagationFlags]::None; $allow = [System.Security.AccessControl.AccessControlType]::Allow; $rights = [System.Security.AccessControl.FileSystemRights]::FullControl; $identity = [Security.Principal.WindowsIdentity]::GetCurrent(); $principal = New-Object Security.Principal.WindowsPrincipal $identity; $ids = @($identity.User.Value); $owner = $identity.User.Value; if ($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { $ids = @('S-1-5-18', 'S-1-5-32-544'); $owner = 'S-1-5-32-544' }; foreach ($sid in $ids) { $id = New-Object System.Security.Principal.SecurityIdentifier $sid; $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($id, $rights, $inherit, $none, $allow))) }; $acl.SetOwner((New-Object System.Security.Principal.SecurityIdentifier $owner)); Set-Acl -LiteralPath $env:WR_DIR -AclObject $acl }; $start = $offset + $marker.Length; $stream = [IO.File]::Open($dest, 'CreateNew', 'Write', 'None'); try { $stream.Write($bytes, $start, $bytes.Length - $start) } finally { $stream.Dispose() }; exit 0"
 if errorlevel 1 exit /b 1
 if not exist "%WR_PS1%" exit /b 1
 exit /b 0
+
+:failed_write
+set "RC=1"
+goto :cleanup
+
+:cleanup
+if defined WR_PS1 if exist "%WR_PS1%" del /f /q "%WR_PS1%"
+if defined WR_DIR if exist "%WR_DIR%" rd "%WR_DIR%" || exit /b 1
+exit /b %RC%
+
+rem The remaining lines are PowerShell, not batch.
+rem LINT:IGNORE S010
+:WR_PAYLOAD
+# Disk Cleanup for a saved profile. Rollback, previous versions, and driver packages are not selected.
+param(
+    [Parameter(Position = 0)]
+    [ValidateSet('quick', 'mid', 'max')]
+    [string]$Level = 'mid',
+    [Alias('WhatIf')][switch]$DryRun
+)
+
+$ErrorActionPreference = 'Stop'
+
+function Write-RescueLog {
+    param([string]$LevelName, [string]$Message)
+    $line = '{0} [{1}] {2}' -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $LevelName, $Message
+    Write-Host $line
+    if ($script:RescueLog) {
+        Add-Content -LiteralPath $script:RescueLog -Value $line -Encoding UTF8
+    }
+}
+
+function Open-TempDirectory {
+    param([string]$Path)
+    if (-not ('WindowsRescue.DirectoryLock' -as [type])) {
+        $options = @{}
+        if ($PSVersionTable.PSEdition -eq 'Desktop') {
+            # Windows PowerShell invokes the CodeDOM compiler. Keep transient
+            # compiler inputs and outputs out of the user's writable TEMP.
+            $compiler = New-Object CodeDom.Compiler.CompilerParameters
+            $compiler.GenerateInMemory = $true
+            $compiler.TempFiles = New-Object CodeDom.Compiler.TempFileCollection(
+                [IO.Path]::GetDirectoryName($script:RescueLog), $false)
+            $options.CompilerParameters = $compiler
+        }
+        Add-Type @options -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
+namespace WindowsRescue {
+    public static class DirectoryLock {
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        public static extern SafeFileHandle CreateFile(string path, uint access, uint share,
+            IntPtr security, uint disposition, uint flags, IntPtr template);
+    }
+}
+'@
+    }
+    # Open the entry itself, not its target. Deny rename, deletion and write
+    # handles until every operation below this directory is complete.
+    # FILE_LIST_DIRECTORY participates in share checks; opening only for
+    # attribute access does not reliably pin the directory against renames.
+    $handle = [WindowsRescue.DirectoryLock]::CreateFile($Path, 0x81, 1, [IntPtr]::Zero, 3, 0x02200000, [IntPtr]::Zero)
+    if ($handle.IsInvalid) {
+        $errorCode = [Runtime.InteropServices.Marshal]::GetLastWin32Error()
+        $handle.Dispose()
+        throw "Cannot lock $Path (Win32 $errorCode)."
+    }
+    try {
+        $attributes = [IO.File]::GetAttributes($Path)
+        if (($attributes -band [IO.FileAttributes]::ReparsePoint) -or -not ($attributes -band [IO.FileAttributes]::Directory)) {
+            throw "Not an ordinary directory: $Path"
+        }
+        return $handle
+    }
+    catch { $handle.Dispose(); throw }
+}
+
+function Remove-TempChild {
+    param([string]$Path)
+    $failed = 0
+    foreach ($entry in [IO.Directory]::GetFileSystemEntries($Path)) {
+        try {
+            if ([IO.Path]::GetFileName($entry) -match '[. ]$') { throw 'Ambiguous Win32 name.' }
+            $attributes = [IO.File]::GetAttributes($entry)
+            if ($attributes -band [IO.FileAttributes]::ReparsePoint) {
+                $failed++
+                Write-RescueLog -LevelName 'INFO' -Message "Skipped reparse point: $entry"
+                continue
+            }
+            if ($attributes -band [IO.FileAttributes]::Directory) {
+                $handle = Open-TempDirectory $entry
+                try { $failed += Remove-TempChild $entry } finally { $handle.Dispose() }
+                # Never recursively remove a directory. Retained links or
+                # newly-created children cause this operation to fail closed.
+                [IO.Directory]::Delete($entry, $false)
+            }
+            else { [IO.File]::Delete($entry) }
+        }
+        catch {
+            $failed++
+            Write-RescueLog -LevelName 'WARN' -Message "Kept ${entry}: $($_.Exception.Message)"
+        }
+    }
+    return $failed
+}
+
+function Test-TempRootPath {
+    param([string]$Path)
+    return ($Path -match '^[A-Za-z]:\\' -and [IO.Path]::GetFullPath($Path) -eq $Path -and $Path.Length -gt 3)
+}
+
+function Remove-TempContent {
+    param([Parameter(Mandatory)][string]$Path)
+    if (-not (Test-TempRootPath $Path)) {
+        throw "Refusing ambiguous or root temp path: $Path"
+    }
+    try { $null = [IO.File]::GetAttributes($Path) }
+    catch [IO.DirectoryNotFoundException], [IO.FileNotFoundException] {
+        Write-RescueLog -LevelName 'INFO' -Message "Temp folder is not present: $Path"
+        return 0
+    }
+    $locks = New-Object 'System.Collections.Generic.Stack[System.IDisposable]'
+    $parent = [IO.Path]::GetPathRoot($Path)
+    try {
+        foreach ($segment in $Path.Substring(3).Split('\')) {
+            if (-not $segment -or $segment -match '[. ]$|:') { throw 'Invalid temp path segment.' }
+            $parent = [IO.Path]::Combine($parent, $segment)
+            $locks.Push((Open-TempDirectory $parent))
+        }
+        $failed = Remove-TempChild $Path
+    }
+    finally { while ($locks.Count) { $locks.Pop().Dispose() } }
+    Write-RescueLog -LevelName 'INFO' -Message "Finished $Path. $failed item(s) were in use or protected. The folder itself was kept."
+    return $failed
+}
+
+if ($MyInvocation.InvocationName -eq '.') { return }
+if ($DryRun) {
+    Write-Host "Dry run: $Level cleanup profile across all drives. Component store, default user, and Windows Temp directories are cleaned directly. No registry or file changes."
+    exit 0
+}
+$dir = Join-Path ([Environment]::GetFolderPath('Windows')) 'Logs\WindowsRescue'
+if (-not (Test-Path -LiteralPath $dir)) {
+    New-Item -ItemType Directory -Path $dir -Force | Out-Null
+}
+$script:RescueLog = Join-Path $dir ('freespace_{0}_{1}.log' -f $Level, (Get-Date -Format 'yyyyMMdd_HHmmss'))
+
+$categories = @(
+    'Active Setup Temp Folders',
+    'BranchCache',
+    'Diagnostic Data Viewer database files',
+    'Old ChkDsk Files',
+    'RetailDemo Offline Content',
+    'Service Pack Cleanup',
+    'Setup Log Files',
+    'System error memory dump files',
+    'System error minidump files',
+    'Temporary Setup Files',
+    'Temporary Sync Files',
+    'Update Cleanup',
+    'Windows Error Reporting Files',
+    'Windows Upgrade Log Files'
+)
+$base = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\VolumeCaches'
+function Invoke-CleanupProfile {
+    param([string]$Base, [string[]]$Categories)
+    $handlers = @(Get-ChildItem -LiteralPath $Base -ErrorAction Stop)
+    $used = @($handlers | ForEach-Object { $_.GetValueNames() })
+    $first = Get-Random -Minimum 1 -Maximum 10000
+    for ($i = 0; $i -lt 9999; $i++) {
+        $profileNumber = 1 + (($first - 1 + $i) % 9999)
+        $flag = 'StateFlags{0:D4}' -f $profileNumber
+        if ($flag -notin $used) { break }
+    }
+    if ($i -eq 9999) { throw 'No unused Disk Cleanup profile.' }
+    $written = New-Object 'System.Collections.Generic.List[string]'
+    $selected = 0
+    try {
+        foreach ($handler in $handlers) {
+            # Missing profile flags fall back to the handler's default StateFlags,
+            # which re-enables unselected cleanmgr handlers and can hang the run.
+            # Keep every handler off until its own cleanmgr pass.
+            if ($handler.PSChildName -in $Categories) { $selected++ }
+            Write-CleanupHandlerFlag -Path $handler.PSPath -Flag $flag -Value 0
+            $written.Add($handler.PSPath)
+        }
+        if (-not $selected) { throw 'No configured Disk Cleanup handlers are installed.' }
+        # A combined /sagerun hangs on this class of machine even when every
+        # selected handler completes alone. Run one handler per cleanmgr pass.
+        Write-RescueLog -LevelName 'INFO' -Message "Running $flag across all drives ($selected handlers, one at a time)."
+        $failures = New-Object 'System.Collections.Generic.List[string]'
+        foreach ($handler in $handlers) {
+            if ($handler.PSChildName -notin $Categories) { continue }
+            try {
+                Invoke-CleanupHandler -HandlerPath $handler.PSPath -HandlerName $handler.PSChildName -Flag $flag -ProfileNumber $profileNumber
+            }
+            catch {
+                $failures.Add($handler.PSChildName)
+                Write-RescueLog -LevelName 'WARN' -Message $_.Exception.Message
+            }
+        }
+        if ($failures.Count) { throw ("Disk Cleanup failed for: {0}." -f ($failures -join ', ')) }
+        return 0
+    }
+    finally {
+        $errors = @()
+        foreach ($key in $written) {
+            Remove-ItemProperty -LiteralPath $key -Name $flag -ErrorAction Continue -ErrorVariable +errors
+        }
+        if ($errors.Count) { throw "Could not remove temporary profile $flag completely." }
+    }
+}
+
+function Write-CleanupHandlerFlag {
+    param(
+        [Parameter(Mandatory)][string]$Path,
+        [Parameter(Mandatory)][string]$Flag,
+        [Parameter(Mandatory)][int]$Value
+    )
+    New-ItemProperty -LiteralPath $Path -Name $Flag -PropertyType DWord -Value $Value -Force -ErrorAction Stop | Out-Null
+}
+
+function Invoke-CleanupHandler {
+    param(
+        [Parameter(Mandatory)][string]$HandlerPath,
+        [Parameter(Mandatory)][string]$HandlerName,
+        [Parameter(Mandatory)][string]$Flag,
+        [Parameter(Mandatory)][int]$ProfileNumber
+    )
+    Write-CleanupHandlerFlag -Path $HandlerPath -Flag $Flag -Value 2
+    try {
+        Write-RescueLog -LevelName 'INFO' -Message ("Running {0} for {1}." -f $Flag, $HandlerName)
+        $cleanmgr = Join-Path ([Environment]::SystemDirectory) 'cleanmgr.exe'
+        $process = Start-Process -FilePath $cleanmgr -ArgumentList "/sagerun:$ProfileNumber" -PassThru -NoNewWindow
+        # Cache the native handle before the process can exit. Without it,
+        # Windows PowerShell leaves ExitCode empty and a failed run looks successful.
+        $null = $process.Handle
+        $code = Wait-CleanupProcess -Process $process -Name ("Disk Cleanup ({0})" -f $HandlerName) -StallSec 0x5A
+        if ($code -ne 0) { throw ("Disk Cleanup handler {0} failed with exit code {1}." -f $HandlerName, $code) }
+    }
+    finally {
+        Write-CleanupHandlerFlag -Path $HandlerPath -Flag $Flag -Value 0
+    }
+}
+
+function Stop-CleanupProcessTree {
+    param([Parameter(Mandatory)][int]$ProcessId)
+    $children = @(Get-CimInstance -ClassName Win32_Process -Filter "ParentProcessId=$ProcessId" -ErrorAction SilentlyContinue)
+    foreach ($child in $children) {
+        Stop-CleanupProcessTree -ProcessId ([int]$child.ProcessId)
+    }
+    Stop-Process -Id $ProcessId -Force -ErrorAction Stop
+}
+
+function Wait-CleanupProcess {
+    param(
+        [Parameter(Mandatory)]$Process,
+        [string]$Name = 'Disk Cleanup',
+        [int]$TimeoutSec = 0xA8C,
+        [int]$StallSec = 0x12C
+    )
+    $pollSec = 0x5
+    Write-RescueLog -LevelName 'INFO' -Message ("Waiting for {0} pid {1}; timeout {2}s, stall {3}s." -f $Name, $Process.Id, $TimeoutSec, $StallSec)
+    try { $null = $Process.Handle }
+    catch { Write-RescueLog -LevelName 'WARN' -Message ("Could not cache the {0} process handle: {1}" -f $Name, $_.Exception.Message) }
+    $started = Get-Date
+    $lastCpu = $Process.TotalProcessorTime
+    $lastProgress = Get-Date
+    while (-not $Process.HasExited) {
+        Start-Sleep -Seconds $pollSec
+        $Process.Refresh()
+        if ($Process.HasExited) { break }
+        if ($Process.TotalProcessorTime -gt $lastCpu) {
+            $lastCpu = $Process.TotalProcessorTime
+            $lastProgress = Get-Date
+        }
+        $elapsed = [int]((Get-Date) - $started).TotalSeconds
+        $stalled = [int]((Get-Date) - $lastProgress).TotalSeconds
+        if ($elapsed -lt $TimeoutSec -and $stalled -lt $StallSec) { continue }
+        Write-RescueLog -LevelName 'WARN' -Message ("{0} pid {1} stalled for {2}s after {3}s." -f $Name, $Process.Id, $stalled, $elapsed)
+        try { Stop-CleanupProcessTree -ProcessId $Process.Id }
+        catch { Write-RescueLog -LevelName 'WARN' -Message ("Could not stop hung {0}: {1}" -f $Name, $_.Exception.Message) }
+        throw "$Name stopped responding after $elapsed seconds."
+    }
+    $Process.WaitForExit()
+    $Process.Refresh()
+    if (-not $Process.HasExited) {
+        throw "$Name exited without reporting a status."
+    }
+    if ($null -eq $Process.ExitCode -or [string]$Process.ExitCode -eq '') {
+        throw "$Name exited without an exit code."
+    }
+    Write-RescueLog -LevelName 'INFO' -Message ("{0} pid {1} exited with code {2}." -f $Name, $Process.Id, $Process.ExitCode)
+    return [int]$Process.ExitCode
+}
+
+function Invoke-ComponentStoreCleanup {
+    $dism = Join-Path ([Environment]::SystemDirectory) 'dism.exe'
+    Write-RescueLog -LevelName 'INFO' -Message 'Running DISM component store cleanup.'
+    $process = Start-Process -FilePath $dism -ArgumentList '/Online', '/Cleanup-Image', '/StartComponentCleanup' -PassThru -NoNewWindow
+    $null = $process.Handle
+    return (Wait-CleanupProcess -Process $process -Name 'DISM component cleanup')
+}
+
+function Clear-DefenderCleanupFolder {
+    param([string]$Base)
+    $key = Join-Path $Base 'Windows Defender'
+    if (-not (Test-Path -LiteralPath $key)) {
+        Write-RescueLog -LevelName 'INFO' -Message 'Windows Defender cleanup handler is not installed.'
+        return 0
+    }
+    $folderValue = [string](Get-ItemProperty -LiteralPath $key -Name Folder -ErrorAction Stop).Folder
+    $failed = 0
+    foreach ($folder in @($folderValue.Split('|') | Where-Object { $_ })) {
+        try { $failed += Remove-TempContent -Path $folder }
+        catch {
+            $failed++
+            Write-RescueLog -LevelName 'WARN' -Message ("Could not clean {0}: {1}" -f $folder, $_.Exception.Message)
+        }
+    }
+    return $failed
+}
+
+function Clear-ThumbnailCache {
+    param(
+        [string]$ExplorerPath = (Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Microsoft\Windows\Explorer')
+    )
+    if (-not (Test-Path -LiteralPath $ExplorerPath)) {
+        Write-RescueLog -LevelName 'INFO' -Message "Thumbnail cache folder is not present: $ExplorerPath"
+        return 0
+    }
+    $failed = 0
+    foreach ($pattern in @('thumbcache*.db', 'iconcache*.db')) {
+        foreach ($file in @(Get-ChildItem -LiteralPath $ExplorerPath -Filter $pattern -File -Force -ErrorAction Stop)) {
+            try { Remove-Item -LiteralPath $file.FullName -Force -ErrorAction Stop }
+            catch {
+                $failed++
+                Write-RescueLog -LevelName 'WARN' -Message ("Kept {0}: {1}" -f $file.FullName, $_.Exception.Message)
+            }
+        }
+    }
+    foreach ($name in @('ThumbCacheToDelete', 'IconCacheToDelete')) {
+        $folder = Join-Path $ExplorerPath $name
+        if (-not (Test-Path -LiteralPath $folder)) { continue }
+        try { $failed += Remove-TempContent -Path $folder }
+        catch {
+            $failed++
+            Write-RescueLog -LevelName 'WARN' -Message ("Could not clean {0}: {1}" -f $folder, $_.Exception.Message)
+        }
+        try {
+            if (-not @(Get-ChildItem -LiteralPath $folder -Force -ErrorAction Stop).Count) {
+                Remove-Item -LiteralPath $folder -Force -ErrorAction Stop
+            }
+        }
+        catch {
+            Write-RescueLog -LevelName 'WARN' -Message ("Kept {0}: {1}" -f $folder, $_.Exception.Message)
+        }
+    }
+    return $failed
+}
+
+function Invoke-TempRootCleanup {
+    param([string[]]$Roots)
+    $failed = 0
+    foreach ($root in ($Roots | Select-Object -Unique)) {
+        try { $failed += Remove-TempContent -Path $root }
+        catch {
+            $failed++
+            Write-RescueLog -LevelName 'WARN' -Message "Could not clean ${root}: $($_.Exception.Message)"
+        }
+    }
+    return $failed
+}
+
+function Clear-D3DShaderCache {
+    param(
+        [string]$CachePath = (Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'D3DSCache')
+    )
+    if (-not (Test-Path -LiteralPath $CachePath)) {
+        Write-RescueLog -LevelName 'INFO' -Message "D3D shader cache is not present: $CachePath"
+        return 0
+    }
+    try { return (Remove-TempContent -Path $CachePath) }
+    catch {
+        Write-RescueLog -LevelName 'WARN' -Message ("Could not clean {0}: {1}" -f $CachePath, $_.Exception.Message)
+        return 1
+    }
+}
+
+function Clear-DownloadedProgramFolder {
+    param(
+        [string]$FolderPath = (Join-Path ([Environment]::GetFolderPath('Windows')) 'Downloaded Program Files')
+    )
+    if (-not (Test-Path -LiteralPath $FolderPath)) {
+        Write-RescueLog -LevelName 'INFO' -Message "Downloaded Program Files is not present: $FolderPath"
+        return 0
+    }
+    try { return (Remove-TempContent -Path $FolderPath) }
+    catch {
+        Write-RescueLog -LevelName 'WARN' -Message ("Could not clean {0}: {1}" -f $FolderPath, $_.Exception.Message)
+        return 1
+    }
+}
+
+function Clear-InternetCacheFolder {
+    param(
+        [string]$CachePath = (Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Microsoft\Windows\INetCache')
+    )
+    if (-not (Test-Path -LiteralPath $CachePath)) {
+        Write-RescueLog -LevelName 'INFO' -Message "Internet cache is not present: $CachePath"
+        return 0
+    }
+    try { return (Remove-TempContent -Path $CachePath) }
+    catch {
+        Write-RescueLog -LevelName 'WARN' -Message ("Could not clean {0}: {1}" -f $CachePath, $_.Exception.Message)
+        return 1
+    }
+}
+
+function Clear-DeliveryOptimizationCache {
+    param(
+        [string]$CachePath = (Join-Path ([Environment]::GetFolderPath('Windows')) 'ServiceProfiles\NetworkService\AppData\Local\Microsoft\Windows\DeliveryOptimization\Cache')
+    )
+    $cmd = Get-Command -Name 'Delete-DeliveryOptimizationCache' -ErrorAction SilentlyContinue
+    if ($null -ne $cmd) {
+        try {
+            Delete-DeliveryOptimizationCache -Force -ErrorAction Stop
+            Write-RescueLog -LevelName 'INFO' -Message 'Cleared the Delivery Optimization cache.'
+            return 0
+        }
+        catch {
+            Write-RescueLog -LevelName 'WARN' -Message ("Delete-DeliveryOptimizationCache failed: {0}" -f $_.Exception.Message)
+        }
+    }
+    if (-not (Test-Path -LiteralPath $CachePath)) {
+        Write-RescueLog -LevelName 'INFO' -Message "Delivery Optimization cache is not present: $CachePath"
+        return 0
+    }
+    try { return (Remove-TempContent -Path $CachePath) }
+    catch {
+        Write-RescueLog -LevelName 'WARN' -Message ("Could not clean {0}: {1}" -f $CachePath, $_.Exception.Message)
+        return 1
+    }
+}
+
+function Clear-RecycleBinContent {
+    try {
+        Clear-RecycleBin -Force -ErrorAction Stop
+        Write-RescueLog -LevelName 'INFO' -Message 'Cleared the Recycle Bin.'
+        return 0
+    }
+    catch {
+        $message = [string]$_.Exception.Message
+        if ($message -match '(?i)empty|no items|cannot find') {
+            Write-RescueLog -LevelName 'INFO' -Message 'Recycle Bin is already empty.'
+            return 0
+        }
+        Write-RescueLog -LevelName 'WARN' -Message ("Could not clear the Recycle Bin: {0}" -f $message)
+        return 1
+    }
+}
+
+function Invoke-SelectedCleanup {
+    param([string]$Level, [string]$Base, [string[]]$Categories, [string]$TempPath = $env:TEMP, [string]$TmpPath = $env:TMP)
+    $userTemp = Join-Path ([Environment]::GetFolderPath('UserProfile')) 'AppData\Local\Temp'
+    $systemTemp = Join-Path ([IO.Directory]::GetParent([Environment]::SystemDirectory).FullName) 'Temp'
+    $defaultTemp = $TempPath -and $TempPath.TrimEnd('\') -eq $userTemp
+    $defaultTmp = $TmpPath -and $TmpPath.TrimEnd('\') -eq $userTemp
+    if (-not ($defaultTemp -and $defaultTmp)) {
+        # The installed handler may expand either variable, independently
+        # of the explicit temp walker. Avoid registering it in this run.
+        $categories = @($categories | Where-Object { $_ -ne 'Temporary Files' })
+        Write-RescueLog -LevelName 'WARN' -Message 'Skipping Temporary Files handler because TEMP or TMP is non-default.'
+    }
+    $cleanupError = $null
+    $code = 0
+    try { $code = Invoke-CleanupProfile -Base $Base -Categories $categories }
+    catch { $cleanupError = $_ }
+    # DISM StartComponentCleanup complements the Update Cleanup handler.
+    try {
+        $dismCode = Invoke-ComponentStoreCleanup
+        if ($dismCode -ne 0) { throw "DISM component cleanup failed with exit code $dismCode." }
+    }
+    catch {
+        if ($null -eq $cleanupError) { $cleanupError = $_ }
+        else { Write-RescueLog -LevelName 'WARN' -Message $_.Exception.Message }
+    }
+    # Inbox Windows Defender, Thumbnail Cache, D3D Shader Cache,
+    # Downloaded Program Files, Temporary Files, Internet Cache Files,
+    # Delivery Optimization Files, Recycle Bin, and Language Pack
+    # handlers can hang inside cleanmgr. Remove the same files directly
+    # instead of selecting those handlers. The Language Pack handler is
+    # skipped because it can hang; unused language resources are left.
+    $null = Clear-DefenderCleanupFolder -Base $Base
+    $null = Clear-ThumbnailCache
+    $null = Clear-D3DShaderCache
+    $null = Clear-DownloadedProgramFolder
+    $null = Clear-InternetCacheFolder
+    $null = Clear-DeliveryOptimizationCache
+    $null = Clear-RecycleBinContent
+    $roots = @($systemTemp)
+    $systemTempRoot = Join-Path ([IO.Directory]::GetParent([Environment]::SystemDirectory).FullName) 'SystemTemp'
+    if (Test-Path -LiteralPath $systemTempRoot) { $roots += $systemTempRoot }
+    if ($defaultTemp) { $roots += $userTemp }
+    else { Write-RescueLog -LevelName 'WARN' -Message "Skipping non-default user TEMP: $TempPath" }
+    $tempFailed = Invoke-TempRootCleanup $roots
+    if ($tempFailed -ne 0) {
+        Write-RescueLog -LevelName 'WARN' -Message ("{0} Temp item(s) were in use or protected." -f $tempFailed)
+    }
+    Write-RescueLog -LevelName 'INFO' -Message ("Direct cleanup finished for level {0}." -f $Level)
+    if ($null -ne $cleanupError) { throw $cleanupError }
+    if ($code -ne 0) { throw "Disk Cleanup failed with exit code $code." }
+}
+
+$mutex = New-Object Threading.Mutex($false, 'Global\WindowsRescue_CleanupProfile')
+$held = $false
+try {
+    try { $held = $mutex.WaitOne(0) } catch [Threading.AbandonedMutexException] { $held = $true }
+    if (-not $held) { throw 'Another WindowsRescue cleanup is running.' }
+    Invoke-SelectedCleanup -Level $Level -Base $base -Categories $categories
+}
+finally {
+    if ($held) { $mutex.ReleaseMutex() }
+    $mutex.Dispose()
+}
+
+Write-RescueLog -LevelName 'INFO' -Message ("Log: {0}" -f $script:RescueLog)
+exit 0

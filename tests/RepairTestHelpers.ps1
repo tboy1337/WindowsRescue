@@ -33,7 +33,7 @@ function Get-EmbeddedCommandText {
 
     # A decoded PowerShell program may itself contain '-Command'. Only the
     # batch launcher is part of the inline-command inventory.
-    $text = ([System.IO.File]::ReadAllText($CommandPath) -split '(?im)^:(?:write_ps1|OPTWIN_PAYLOAD)\s*$', 2)[0]
+    $text = ([System.IO.File]::ReadAllText($CommandPath) -split '(?im)^:WR_PAYLOAD\s*$', 2)[0]
     $results = New-Object System.Collections.Generic.List[string]
     $marker = [regex]'(?i)(?<!\S)-(?:Command|c)\b[ \t]*'
     $quote = '"'
@@ -79,7 +79,7 @@ function Get-RescuePayloadPair {
     $inventory = @{}
     foreach ($cmd in Get-ChildItem -LiteralPath $Root -File -Recurse -Filter '*.cmd') {
         $text = [IO.File]::ReadAllText($cmd.FullName)
-        if ($text -notmatch '(?im)^:(?:write_ps1|OPTWIN_PAYLOAD)\s*$|WINDOWSRESCUE_EXTRACT') { continue }
+        if ($text -notmatch '(?im)^:WR_PAYLOAD\s*$|WINDOWSRESCUE_EXTRACT') { continue }
         $relative = $cmd.FullName.Substring($Root.Length + 1)
         $inventory[$relative] = $true
     }
@@ -101,46 +101,51 @@ function Get-RescuePayloadPair {
     }
 }
 
+function Get-RescueExtractorText {
+    [CmdletBinding()]
+    param()
+    $path = Join-Path (Get-RescueRoot) 'ps\Export-RescuePayload.ps1'
+    return [IO.File]::ReadAllText($path).TrimEnd("`r", "`n")
+}
+
 function Assert-RescueExtractionBranch {
     param([Parameter(Mandatory)][string]$Text)
+    if ($Text -notmatch "`r`n") { throw 'Launcher must use CRLF line endings.' }
+    if ($Text -match '(?<!\r)\n') { throw 'Launcher contains a bare LF.' }
     $text = $Text.Replace("`r`n", "`n")
-    if ($text -match '(?m)^:OPTWIN_PAYLOAD$') {
-        # Pin ONLY the reviewed launcher (including option dispatch and the
-        # extraction exit before ScriptBlock.Create), not the large payload.
-        $parts = [regex]::Split($text, '(?m)^:OPTWIN_PAYLOAD\n')
-        if ($parts.Count -ne 2) { throw 'Ambiguous optimizer payload label.' }
-        $sha = [Security.Cryptography.SHA256]::Create()
-        try { $digest = [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($parts[0]))) }
-        finally { $sha.Dispose() }
-        if ($digest -ne 'D0-A7-EA-A2-BF-FB-DA-3A-4A-66-0F-9D-47-BC-45-AE-66-5F-A7-60-E6-C7-C8-7C-96-2E-6B-9B-47-21-4D-67') {
-            throw 'Unreviewed optimizer extraction dispatcher; refusing to run it.'
-        }
-        return
-    }
+    if ($text -match '(?m)^echo\(') { throw 'Echo writers are not allowed.' }
     $gate = 'if defined WINDOWSRESCUE_EXTRACT goto :extract'
     $parts = [regex]::Split($text, "(?m)^$gate`$")
     if ($parts.Count -ne 2) { throw 'Missing or ambiguous extraction gate.' }
-    # These are the only paths reachable with no arguments. Match the entire
-    # prologue; a matching gate somewhere after a repair is not sufficient.
-    $prefix = $parts[0] -replace '(?m)^rem [\w .,;:/-]+\n|^\n', ''
-    $setup = '@echo off\nsetlocal EnableExtensions DisableDelayedExpansion\n(?:set "ERRORLEVEL="\n)?set "NODEFAULTCURRENTDIRECTORYINEXEPATH=1"\ncd /d "%SystemRoot%\\System32" \|\| exit /b 1\n'
-    $levels = '(?:(?:if /i "%~1"=="(?<level>quick|mid|max)" \(\n    set "WR_LEVEL=\k<level>"\n    goto :consume_level\n\)\n)+goto :options\n:consume_level\nshift /1\n)?'
-    $options = 'set "WR_LEVEL=(?:quick|mid)?"\n' + $levels + ':options\nif not "%~2"=="" exit /b 2\nif not \[%2\]==\[\] exit /b 2\n(?:if /i "%~1"=="(?:/dryrun|-DryRun|-WhatIf)" goto :preview\n)+if not "%~1"=="" exit /b 2\nif not \[%1\]==\[\] exit /b 2\n'
-    if ($prefix -cnotmatch ('\A' + $setup + '(?:' + $options + ')?\z')) { throw 'Unreviewed commands before extraction gate.' }
-    foreach ($label in ':extract', ':write_ps1') {
-        if ([regex]::Matches($text, "(?im)^[ \t]*$label\b").Count -ne 1) { throw "Ambiguous extraction label $label." }
+    if ($parts[0] -match '(?im)call :(?:stage_payload|extract_payload|resolve_powershell)') {
+        throw 'Staging or extraction is reachable before the extraction gate.'
     }
-    $writer = $text.Substring($text.IndexOf("`n:extract`n", [StringComparison]::Ordinal) + 1)
-    $layout = '\A:extract\nrem The extraction gate requires this caller-supplied path\.\nrem LINT:IGNORE E006\nset "WR_PS1=%WINDOWSRESCUE_EXTRACT%"\n(?:goto :write_ps1\n)?\n*rem Write the embedded PowerShell script to WR_PS1 and return its write status\.\n:write_ps1\n\(\n(?<body>[\s\S]+?)\n\) > "%WR_PS1%"(?: \|\| exit /b 1)?\n(?:if errorlevel 1 exit /b 1\n)?(?:if not exist "%WR_PS1%" exit /b 1\n)?(?:rem The extraction writer must return without prompting\.\nrem LINT:IGNORE W014\n)?exit /b 0\n?\z'
-    if ($writer -cnotmatch $layout) { throw 'Unreviewed extraction writer or exit.' }
-    foreach ($line in $Matches.body.Split("`n")) {
-        # A standalone, exact directive emits no bytes and has no cmd metacharacters.
-        if ($line -cmatch '\Arem LINT:IGNORE (?:S003|S019|P002|SEC020)\z') { continue }
-        # Check escapes in pairs. A plain ampersand, pipe, percent expansion,
-        # closing parenthesis or trailing caret could execute more than echo.
-        if ($line -cnotmatch '^echo\((?:\^[\^()"&<>|]|%%|[^%\^()"&<>|\x00-\x08\x0a-\x1f])*\z') {
-            throw "Unsafe extraction writer line: $line"
+    foreach ($label in ':extract', ':extract_payload', ':WR_PAYLOAD') {
+        if ([regex]::Matches($text, "(?im)^[ \t]*$([regex]::Escape($label))\b").Count -ne 1) {
+            throw "Ambiguous extraction label $label."
         }
+    }
+    $marker = "`n:WR_PAYLOAD`n"
+    $markerAt = $text.LastIndexOf($marker, [StringComparison]::Ordinal)
+    if ($markerAt -lt 0) { throw 'Missing payload marker.' }
+    $launcher = $text.Substring(0, $markerAt + 1)
+    if ($launcher -notmatch '(?m)^exit /b') { throw 'Launcher must exit before the payload marker.' }
+    if ($launcher -notmatch '-ExecutionPolicy RemoteSigned -File "%WR_PS1%"') {
+        throw 'Launcher must run the staged payload with -File and RemoteSigned.'
+    }
+    $extractAt = $launcher.IndexOf("`n:extract`n", [StringComparison]::Ordinal)
+    if ($extractAt -lt 0) { throw 'Missing extraction label.' }
+    $extract = $launcher.Substring($extractAt + 1)
+    $extractor = Get-RescueExtractorText
+    $extractLayout = '\A:extract\nrem The extraction gate requires this caller-supplied path\.\nrem LINT:IGNORE E006\nset "WR_PS1=%WINDOWSRESCUE_EXTRACT%"\nset "WR_DIR="\ncall :resolve_powershell\nif errorlevel 1 exit /b 1\ncall :extract_payload\nexit /b %ERRORLEVEL%\n'
+    if ($extract -cnotmatch $extractLayout) { throw 'Unreviewed extraction dispatcher.' }
+    if ($launcher.IndexOf($extractor, [StringComparison]::Ordinal) -lt 0) {
+        throw 'Launcher extractor does not match ps\Export-RescuePayload.ps1.'
+    }
+    $gateAt = $text.IndexOf($gate, [StringComparison]::Ordinal)
+    $adminMatch = [regex]::Match($text, '(?im)^(?:fltmc |"%SystemRoot%\\System32\\fltmc\.exe"|net session |"%SystemRoot%\\System32\\net\.exe" session|:admin_ok|:check_admin)')
+    if ($adminMatch.Success -and $gateAt -gt $adminMatch.Index) {
+        throw 'Extraction gate must run before admin checks.'
     }
 }
 

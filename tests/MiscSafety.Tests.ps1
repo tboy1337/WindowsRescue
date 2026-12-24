@@ -103,7 +103,7 @@ Describe 'Embedded miscellaneous helper extraction' {
         $staged = Join-Path $dir 'launcher.cmd'
         [IO.File]::Copy((Join-Path $script:Misc "$Name.cmd"), $staged)
         Assert-RescueExtractionBranch ([IO.File]::ReadAllText($staged))
-        $environment = @{ WINDOWSRESCUE_EXTRACT = $dest; SystemRoot = $dir; TEMP = $dir; PATH = '' }
+        $environment = @{ WINDOWSRESCUE_EXTRACT = $dest; SystemRoot = [Environment]::GetFolderPath('Windows'); TEMP = $dir; PATH = '' }
         $cmd = Join-Path ([Environment]::SystemDirectory) 'cmd.exe'
         Invoke-RescueTestProcess $cmd ('/d /v:off /s /c ""{0}""' -f $staged) $dir $environment | Should -Be 0
         (Get-FileHash -LiteralPath $dest).Hash |
@@ -114,7 +114,7 @@ Describe 'Embedded miscellaneous helper extraction' {
         $text = [IO.File]::ReadAllText((Join-Path $script:Misc 'get_system_info.cmd'))
         $gate = 'if defined WINDOWSRESCUE_EXTRACT goto :extract'
         { Assert-RescueExtractionBranch ($text.Replace($gate, '')) } | Should -Throw
-        { Assert-RescueExtractionBranch ($text.Replace($gate, "call :write_ps1`r`n$gate")) } | Should -Throw
+        { Assert-RescueExtractionBranch ($text.Replace($gate, "call :stage_payload`r`n$gate")) } | Should -Throw
     }
 }
 

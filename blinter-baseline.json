@@ -1,0 +1,517 @@
+[
+  {
+    "code": "E008",
+    "file": "Misc/WiFiPasswords.cmd",
+    "text": "}"
+  },
+  {
+    "code": "P006",
+    "file": "Misc/WiFiPasswords.cmd",
+    "text": "exit (Show-WifiProfile)"
+  },
+  {
+    "code": "W014",
+    "file": "Misc/print_queue_viewer.cmd",
+    "text": "}"
+  },
+  {
+    "code": "E008",
+    "file": "Misc/repair_volumes.cmd",
+    "text": "}"
+  },
+  {
+    "code": "E008",
+    "file": "Misc/repair_volumes.cmd",
+    "text": "}"
+  },
+  {
+    "code": "E008",
+    "file": "Misc/repair_volumes.cmd",
+    "text": "}"
+  },
+  {
+    "code": "P006",
+    "file": "Misc/repair_volumes.cmd",
+    "text": "exit 0"
+  },
+  {
+    "code": "P006",
+    "file": "Misc/repair_volumes.cmd",
+    "text": "exit 0"
+  },
+  {
+    "code": "P006",
+    "file": "Misc/repair_volumes.cmd",
+    "text": "exit 1"
+  },
+  {
+    "code": "E008",
+    "file": "free_space_cleanup.cmd",
+    "text": "}"
+  },
+  {
+    "code": "P006",
+    "file": "free_space_cleanup.cmd",
+    "text": "exit 0"
+  },
+  {
+    "code": "P006",
+    "file": "free_space_cleanup.cmd",
+    "text": "exit 0"
+  },
+  {
+    "code": "S008",
+    "file": "free_space_cleanup.cmd",
+    "text": "$categories = @("
+  },
+  {
+    "code": "S019",
+    "file": "free_space_cleanup.cmd",
+    "text": "$first = Get-Random -Minimum 1 -Maximum 10000"
+  },
+  {
+    "code": "S019",
+    "file": "free_space_cleanup.cmd",
+    "text": "$profileNumber = 1 + (($first - 1 + $i) % 9999)"
+  },
+  {
+    "code": "S019",
+    "file": "free_space_cleanup.cmd",
+    "text": "for ($i = 0; $i -lt 9999; $i++) {"
+  },
+  {
+    "code": "S019",
+    "file": "free_space_cleanup.cmd",
+    "text": "if ($i -eq 9999) { throw 'No unused Disk Cleanup profile.' }"
+  },
+  {
+    "code": "E008",
+    "file": "harden_windows.cmd",
+    "text": "}"
+  },
+  {
+    "code": "P006",
+    "file": "harden_windows.cmd",
+    "text": "exit (Invoke-WindowsHardening)"
+  },
+  {
+    "code": "P006",
+    "file": "harden_windows.cmd",
+    "text": "exit 1"
+  },
+  {
+    "code": "S003",
+    "file": "harden_windows.cmd",
+    "text": "Set-Acl -LiteralPath $Path -AclObject $acl"
+  },
+  {
+    "code": "S003",
+    "file": "harden_windows.cmd",
+    "text": "Set-HardenRegistryValue 'HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System' 'ConsentPromptBehaviorAdmin' 'REG_DWORD' '2' 'UAC admin prompt set to consent on the secure desktop'"
+  },
+  {
+    "code": "S003",
+    "file": "harden_windows.cmd",
+    "text": "Set-HardenRegistryValue 'HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System' 'EnableLUA' 'REG_DWORD' '1' 'UAC enabled (restart required if it was off)'"
+  },
+  {
+    "code": "S003",
+    "file": "harden_windows.cmd",
+    "text": "Set-HardenRegistryValue 'HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows NT\\DNSClient' 'EnableMulticast' 'REG_DWORD' '0' 'LLMNR disabled'"
+  },
+  {
+    "code": "S003",
+    "file": "harden_windows.cmd",
+    "text": "Set-HardenRegistryValue 'HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\PowerShell\\ModuleLogging' 'EnableModuleLogging' 'REG_DWORD' '1' 'PowerShell module logging enabled'"
+  },
+  {
+    "code": "S003",
+    "file": "harden_windows.cmd",
+    "text": "Set-HardenRegistryValue 'HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\PowerShell\\ModuleLogging\\ModuleNames' '*' 'REG_SZ' '*' 'PowerShell module logging set to cover all modules'"
+  },
+  {
+    "code": "S003",
+    "file": "harden_windows.cmd",
+    "text": "Set-HardenRegistryValue 'HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\PowerShell\\ScriptBlockLogging' 'EnableScriptBlockLogging' 'REG_DWORD' '1' 'PowerShell script block logging enabled'"
+  },
+  {
+    "code": "S003",
+    "file": "harden_windows.cmd",
+    "text": "Set-HardenRegistryValue 'HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\WindowsUpdate\\AU' 'AUOptions' 'REG_DWORD' '4' 'Windows Update set to automatic download and scheduled install'"
+  },
+  {
+    "code": "S003",
+    "file": "harden_windows.cmd",
+    "text": "Set-HardenRegistryValue 'HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\WindowsUpdate\\AU' 'NoAutoUpdate' 'REG_DWORD' '0' 'Windows Update automatic updates enabled'"
+  },
+  {
+    "code": "S003",
+    "file": "harden_windows.cmd",
+    "text": "Set-HardenRegistryValue 'HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\WindowsUpdate\\AU' 'ScheduledInstallDay' 'REG_DWORD' '0' 'Windows Update install day set to every day'"
+  },
+  {
+    "code": "S003",
+    "file": "harden_windows.cmd",
+    "text": "Set-HardenRegistryValue 'HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\WindowsUpdate\\AU' 'ScheduledInstallTime' 'REG_DWORD' ([string]$script:UpdateHour) ('Windows Update install hour set to {0}' -f $script:UpdateHour)"
+  },
+  {
+    "code": "S003",
+    "file": "harden_windows.cmd",
+    "text": "Set-HardenRegistryValue 'HKLM\\SYSTEM\\CurrentControlSet\\Services\\LanmanServer\\Parameters' 'SMB1' 'REG_DWORD' '0' 'SMB1 server disabled via registry (restart required)'"
+  },
+  {
+    "code": "S003",
+    "file": "harden_windows.cmd",
+    "text": "Set-HardenRegistryValue 'HKLM\\SYSTEM\\CurrentControlSet\\Services\\Tcpip6\\Parameters' 'DisableIPSourceRouting' 'REG_DWORD' '2' 'IPv6 source routing disabled'"
+  },
+  {
+    "code": "S003",
+    "file": "harden_windows.cmd",
+    "text": "Set-HardenRegistryValue 'HKLM\\SYSTEM\\CurrentControlSet\\Services\\Tcpip\\Parameters' 'DisableIPSourceRouting' 'REG_DWORD' '2' 'IPv4 source routing disabled'"
+  },
+  {
+    "code": "S003",
+    "file": "harden_windows.cmd",
+    "text": "Set-HardenRegistryValue 'HKLM\\SYSTEM\\CurrentControlSet\\Services\\Tcpip\\Parameters' 'EnableICMPRedirect' 'REG_DWORD' '0' 'ICMP redirects disabled'"
+  },
+  {
+    "code": "S003",
+    "file": "harden_windows.cmd",
+    "text": "Set-ItemProperty -LiteralPath $_.PSPath -Name NetbiosOptions -Value 2 -Type DWord"
+  },
+  {
+    "code": "S003",
+    "file": "harden_windows.cmd",
+    "text": "Set-SmbServerConfiguration -EnableSMB1Protocol $false -Force"
+  },
+  {
+    "code": "S003",
+    "file": "harden_windows.cmd",
+    "text": "if ($changes.Count) { Set-MpPreference @changes }"
+  },
+  {
+    "code": "S008",
+    "file": "harden_windows.cmd",
+    "text": "param("
+  },
+  {
+    "code": "S019",
+    "file": "harden_windows.cmd",
+    "text": "if ($LASTEXITCODE -eq 1060) {"
+  },
+  {
+    "code": "E008",
+    "file": "optimize_drives.cmd",
+    "text": "}"
+  },
+  {
+    "code": "E008",
+    "file": "optimize_drives.cmd",
+    "text": "}"
+  },
+  {
+    "code": "P006",
+    "file": "optimize_drives.cmd",
+    "text": "exit 0"
+  },
+  {
+    "code": "P006",
+    "file": "optimize_drives.cmd",
+    "text": "exit 0"
+  },
+  {
+    "code": "P006",
+    "file": "optimize_drives.cmd",
+    "text": "exit 1"
+  },
+  {
+    "code": "S003",
+    "file": "optimize_windows.cmd",
+    "text": "if defined PROCESSOR_ARCHITEW6432 set \"PSEXE=%SystemRoot%\\Sysnative\\WindowsPowerShell\\v1.0\\powershell.exe\""
+  },
+  {
+    "code": "S003",
+    "file": "optimize_windows.cmd",
+    "text": "if not errorlevel 1 set \"WR_STAGE_ROOT=%SystemRoot%\\Logs\""
+  },
+  {
+    "code": "S003",
+    "file": "optimize_windows.cmd",
+    "text": "if not errorlevel 1 set \"WR_STAGE_ROOT=%SystemRoot%\\Logs\""
+  },
+  {
+    "code": "S003",
+    "file": "optimize_windows.cmd",
+    "text": "set \"ERRORLEVEL=\""
+  },
+  {
+    "code": "S003",
+    "file": "optimize_windows.cmd",
+    "text": "set \"NODEFAULTCURRENTDIRECTORYINEXEPATH=1\""
+  },
+  {
+    "code": "S003",
+    "file": "optimize_windows.cmd",
+    "text": "set \"OPTWIN_ARGS=\""
+  },
+  {
+    "code": "S003",
+    "file": "optimize_windows.cmd",
+    "text": "set \"OPTWIN_ARGS=%OPTWIN_ARGS% /%%O\""
+  },
+  {
+    "code": "S003",
+    "file": "optimize_windows.cmd",
+    "text": "set \"OPTWIN_ARGS=%OPTWIN_ARGS% /help\""
+  },
+  {
+    "code": "S003",
+    "file": "optimize_windows.cmd",
+    "text": "set \"OPTWIN_DASH_HELP=-?\""
+  },
+  {
+    "code": "S003",
+    "file": "optimize_windows.cmd",
+    "text": "set \"OPTWIN_HELP=/?\""
+  },
+  {
+    "code": "S003",
+    "file": "optimize_windows.cmd",
+    "text": "set \"OPTWIN_SELF=%~f0\""
+  },
+  {
+    "code": "S003",
+    "file": "optimize_windows.cmd",
+    "text": "set \"PSEXE=%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe\""
+  },
+  {
+    "code": "S003",
+    "file": "optimize_windows.cmd",
+    "text": "set \"RC=%ERRORLEVEL%\""
+  },
+  {
+    "code": "S003",
+    "file": "optimize_windows.cmd",
+    "text": "set \"RC=1\""
+  },
+  {
+    "code": "S003",
+    "file": "optimize_windows.cmd",
+    "text": "set \"WR_DIR=\""
+  },
+  {
+    "code": "S003",
+    "file": "optimize_windows.cmd",
+    "text": "set \"WR_DIR=\""
+  },
+  {
+    "code": "S003",
+    "file": "optimize_windows.cmd",
+    "text": "set \"WR_DIR=%WR_STAGE_ROOT%\\WindowsRescue_stage_%RANDOM%_%RANDOM%\""
+  },
+  {
+    "code": "S003",
+    "file": "optimize_windows.cmd",
+    "text": "set \"WR_DIR=%WR_STAGE_ROOT%\\stage_%RANDOM%_%RANDOM%\""
+  },
+  {
+    "code": "S003",
+    "file": "optimize_windows.cmd",
+    "text": "set \"WR_PS1=%WINDOWSRESCUE_EXTRACT%\""
+  },
+  {
+    "code": "S003",
+    "file": "optimize_windows.cmd",
+    "text": "set \"WR_PS1=%WR_DIR%\\run.ps1\""
+  },
+  {
+    "code": "S003",
+    "file": "optimize_windows.cmd",
+    "text": "set \"WR_SELF=%~f0\""
+  },
+  {
+    "code": "S003",
+    "file": "optimize_windows.cmd",
+    "text": "set \"WR_SELF=%~f0\""
+  },
+  {
+    "code": "S003",
+    "file": "optimize_windows.cmd",
+    "text": "set \"WR_STAGE_ROOT=%LOCALAPPDATA%\\WindowsRescue\""
+  },
+  {
+    "code": "P006",
+    "file": "repair_drive.cmd",
+    "text": "exit $code"
+  },
+  {
+    "code": "S019",
+    "file": "repair_network_issues.cmd",
+    "text": "try { return $probe.Send('1.1.1.1', 2000).Status -eq [Net.NetworkInformation.IPStatus]::Success }"
+  },
+  {
+    "code": "S003",
+    "file": "repair_path.cmd",
+    "text": "Set-PathState -Root $Root -SubKey $SubKey -Kind $kind -Value $cleaned.Value -ExpectedState $state -CommitState $CommitState"
+  },
+  {
+    "code": "S008",
+    "file": "repair_path.cmd",
+    "text": "param("
+  },
+  {
+    "code": "S008",
+    "file": "repair_path.cmd",
+    "text": "param("
+  },
+  {
+    "code": "S019",
+    "file": "repair_path.cmd",
+    "text": "if ($type::SendMessageTimeout([IntPtr]0xffff, 0x1a, [UIntPtr]::Zero, 'Environment', 2, 5000, [ref]$result) -eq [IntPtr]::Zero) {"
+  },
+  {
+    "code": "S003",
+    "file": "repair_security_issues.cmd",
+    "text": "Set-MpPreference -DisableRealtimeMonitoring $false -ErrorAction Stop"
+  },
+  {
+    "code": "S003",
+    "file": "repair_security_issues.cmd",
+    "text": "Set-NetFirewallProfile -Name $firewallProfile.Name -Enabled True -ErrorAction Stop"
+  },
+  {
+    "code": "S003",
+    "file": "repair_user_account_issues.cmd",
+    "text": "Set-Acl -LiteralPath $dir -AclObject $acl -ErrorAction Stop"
+  },
+  {
+    "code": "E008",
+    "file": "reset_tcpip.cmd",
+    "text": "}"
+  },
+  {
+    "code": "P006",
+    "file": "reset_tcpip.cmd",
+    "text": "exit 0"
+  },
+  {
+    "code": "S008",
+    "file": "reset_tcpip.cmd",
+    "text": "$keys = @("
+  },
+  {
+    "code": "E008",
+    "file": "reset_windows_update.cmd",
+    "text": "}"
+  },
+  {
+    "code": "E008",
+    "file": "reset_windows_update.cmd",
+    "text": "}"
+  },
+  {
+    "code": "P006",
+    "file": "reset_windows_update.cmd",
+    "text": "exit 0"
+  },
+  {
+    "code": "P006",
+    "file": "reset_windows_update.cmd",
+    "text": "exit 1"
+  },
+  {
+    "code": "E008",
+    "file": "update_windows.cmd",
+    "text": "}"
+  },
+  {
+    "code": "E008",
+    "file": "update_windows.cmd",
+    "text": "}"
+  },
+  {
+    "code": "E008",
+    "file": "update_windows.cmd",
+    "text": "}"
+  },
+  {
+    "code": "E008",
+    "file": "update_windows.cmd",
+    "text": "}"
+  },
+  {
+    "code": "E008",
+    "file": "update_windows.cmd",
+    "text": "}"
+  },
+  {
+    "code": "E008",
+    "file": "update_windows.cmd",
+    "text": "}"
+  },
+  {
+    "code": "E044",
+    "file": "update_windows.cmd",
+    "text": "else { exit 3010 }"
+  },
+  {
+    "code": "P006",
+    "file": "update_windows.cmd",
+    "text": "exit 0"
+  },
+  {
+    "code": "P006",
+    "file": "update_windows.cmd",
+    "text": "exit 0"
+  },
+  {
+    "code": "P006",
+    "file": "update_windows.cmd",
+    "text": "exit 0"
+  },
+  {
+    "code": "P006",
+    "file": "update_windows.cmd",
+    "text": "exit 1"
+  },
+  {
+    "code": "P006",
+    "file": "update_windows.cmd",
+    "text": "exit 3010"
+  },
+  {
+    "code": "P006",
+    "file": "update_windows.cmd",
+    "text": "exit 3010"
+  },
+  {
+    "code": "S019",
+    "file": "update_windows.cmd",
+    "text": "exit 3010"
+  },
+  {
+    "code": "S019",
+    "file": "update_windows.cmd",
+    "text": "exit 3010"
+  },
+  {
+    "code": "E008",
+    "file": "update_windows_store.cmd",
+    "text": "}"
+  },
+  {
+    "code": "P006",
+    "file": "update_windows_store.cmd",
+    "text": "exit 0"
+  },
+  {
+    "code": "P006",
+    "file": "update_windows_store.cmd",
+    "text": "exit 1"
+  },
+  {
+    "code": "S019",
+    "file": "update_windows_store.cmd",
+    "text": "if (-not $netTask.Wait(300000)) { throw 'Timed out awaiting Store request; it may still be running.' }"
+  }
+]

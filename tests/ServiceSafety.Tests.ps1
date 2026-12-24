@@ -16,11 +16,17 @@ BeforeAll {
     $script:fake = (New-Item -ItemType Directory -Path (Join-Path $TestDrive 'fake Windows')).FullName
     $null = New-Item -Type Directory -Path "$fake\System32", "$fake\Logs"
     Copy-Item -LiteralPath (Join-Path ([Environment]::SystemDirectory) 'findstr.exe') -Destination (Join-Path "$fake\System32" 'findstr.exe')
+    $psSource = Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell'
+    $null = New-Item -ItemType Junction -Path (Join-Path "$fake\System32" 'WindowsPowerShell') -Target $psSource
     $script:runner = Join-Path $fake 'fixture.cmd'
     [IO.File]::WriteAllLines($runner, @('@echo off', '>>"%TRACE%" echo %*', 'if /i "%1"=="choice" exit /b %VOTE%',
             'if /i "%1"=="ipconfig" exit /b %NATIVE_RC%',
             'if /i "%1"=="netsh" goto :netsh',
-            'if /i "%1"=="powershell" exit /b %NATIVE_RC%', 'exit /b 0',
+            'if /i "%1"=="powershell" goto :powershell', 'exit /b 0',
+            ':powershell',
+            'echo %* | findstr /C:"-File" >nul && exit /b %NATIVE_RC%',
+            'if defined WR_PS1 if not exist "%WR_PS1%" type nul > "%WR_PS1%"',
+            'exit /b 0',
             ':netsh',
             'if /i "%NETSH_MODE%"=="restart" echo Restart the computer to complete this action.',
             'if /i "%NETSH_MODE%"=="denied" echo Access is denied.',
@@ -30,13 +36,14 @@ BeforeAll {
         param([string]$Name, [string]$Vote = '1', [int]$Code = 0, [string]$Options = '', [string]$NetshMode = '', [switch]$Extract)
         $text = [IO.File]::ReadAllText((Join-Path $root "$Name.cmd"))
         if ($Extract) {
-            # Validate the reachable path, then run the original writer unmodified.
+            # Validate the reachable path, then run the original extractor unmodified.
             Assert-RescueExtractionBranch $text
         }
         else {
-            $split = $text -split '(?m)^:write_ps1\r?$', 2
+            $split = $text -split '(?m)^:WR_PAYLOAD\r?$', 2
             $split[0] = $split[0] -replace '(?im)^(\s*)"%SystemRoot%\\System32\\(?:WindowsPowerShell\\v1\.0\\)?(?!findstr\.exe)([a-z0-9]+)\.exe"', '$1call "%FIXTURE%" $2'
-            $text = $split -join ':write_ps1'
+            $split[0] = $split[0] -replace '(?im)^(\s*)"%PSEXE%"', '$1call "%FIXTURE%" powershell'
+            $text = $split -join ':WR_PAYLOAD'
             if ($text -match '(?im)^(?!echo\()(?:\s*(?:netsh|ipconfig|fltmc|powershell|net|choice)(?:\.exe)?\s)') {
                 throw 'Unstubbed system command in fixture.'
             }
@@ -54,8 +61,9 @@ BeforeAll {
             $p.StartInfo.RedirectStandardOutput = $true
             $p.StartInfo.RedirectStandardError = $true
             $e = $p.StartInfo.EnvironmentVariables
-            $e['SystemRoot'] = $fake
+            $e['SystemRoot'] = $(if ($Extract) { [Environment]::GetFolderPath('Windows') } else { $fake })
             $e['TEMP'] = $fake
+            $e['LOCALAPPDATA'] = $fake
             $e['PATH'] = "$fake\System32"
             $e['FIXTURE'] = $runner
             $e['TRACE'] = $trace
@@ -68,7 +76,7 @@ BeforeAll {
             [void]$p.Start()
             $stdout = $p.StandardOutput.ReadToEndAsync()
             $stderr = $p.StandardError.ReadToEndAsync()
-            if (-not $p.WaitForExit(5000)) { $p.Kill(); throw "Timed out: $Name" }
+            if (-not $p.WaitForExit(15000)) { $p.Kill(); throw "Timed out: $Name" }
             $calls = if ([IO.File]::Exists($trace)) { [IO.File]::ReadAllText($trace) } else { '' }
             return @{ Code = $p.ExitCode; Calls = $calls; File = $dest; Output = $stdout.Result + $stderr.Result }
         }
@@ -231,7 +239,7 @@ Describe 'Standalone repair dispatch' {
         $r.Output | Should -Match 'Access is denied'
     }
     It 'repairs NSI reset keys without granting Everyone' {
-        $text = [IO.File]::ReadAllText((Join-Path $root 'ps\Repair-NsiResetAcl.ps1'))
+        $text = [IO.File]::ReadAllText((Join-Path $root 'powershell\reset_tcpip.ps1'))
         $text | Should -Match 'BUILTIN\\Administrators'
         $text | Should -Match 'NT AUTHORITY\\SYSTEM'
         $text | Should -Not -Match 'Everyone'

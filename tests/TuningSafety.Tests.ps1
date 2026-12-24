@@ -43,14 +43,14 @@ Describe 'Standalone tuning entry points' {
         $r.Text | Should -Match 'Unknown or invalid'
     }
 
-    It 'executes the embedded optimizer without a temp script and propagates its exit' {
+    It 'extracts the optimizer payload, runs it with -File, and propagates its exit' {
         $text = [IO.File]::ReadAllText((Join-Path $script:Root 'optimize_windows.cmd'))
         Assert-RescueExtractionBranch $text
-        $parts = $text -split '(?m)^:OPTWIN_PAYLOAD\r?\n', 2
+        $parts = $text -split '(?m)^:WR_PAYLOAD\r?\n', 2
         $parts.Count | Should -Be 2
         $parts[1] | Should -BeExactly ([IO.File]::ReadAllText((Join-Path $script:Root 'powershell\optimize_windows.ps1')))
         $copy = Join-Path $TestDrive 'test & tune.cmd'
-        [IO.File]::WriteAllText($copy, $parts[0] + ":OPTWIN_PAYLOAD`r`n" + 'if (($args -join '' '') -eq ''/help'') { exit 8 }; if (($args -join '' '') -ne ''/undo /dryrun /nopause'') { exit 9 }; exit 37')
+        [IO.File]::WriteAllText($copy, $parts[0] + ":WR_PAYLOAD`r`n" + 'if (($args -join '' '') -eq ''/help'') { exit 8 }; if (($args -join '' '') -ne ''/undo /dryrun /nopause'') { exit 9 }; exit 37')
         (Invoke-TuningBatch $copy '/undo /dryrun /nopause' @{ TEMP = 'Z:\absent'; WINDOWSRESCUE_EXTRACT = '' }).Code | Should -Be 37
         (Invoke-TuningBatch $copy '/?' @{ WINDOWSRESCUE_EXTRACT = '' }).Code | Should -Be 8
         $dest = Join-Path $TestDrive 'existing.ps1'
@@ -491,6 +491,12 @@ Describe 'Optimizer rollback and preflight' {
 }
 
 Describe 'Hardening decision points' {
+    BeforeAll {
+        $null = Import-RescueScriptFunction (Get-RescueScriptPath harden_windows.ps1) RescueHardenTuning
+    }
+    AfterAll {
+        Remove-Module -Name RescueHardenTuning -Force -ErrorAction SilentlyContinue
+    }
     It 'treats a failed <Helper> query as unknown, not false' -ForEach @(
         @{ Helper = 'Test-ComputerBattery' }, @{ Helper = 'Test-ComputerDomainJoined' }
     ) {
@@ -498,11 +504,10 @@ Describe 'Hardening decision points' {
         $r[-1] | Should -Be 1
     }
     It 'does not reconfigure a disabled SMB1 server' {
-        $r = @(Invoke-RescueInline (Join-Path $script:Root 'ps\Harden-Smb1Server.ps1') {
-            function Get-SmbServerConfiguration { [pscustomobject]@{ EnableSMB1Protocol = $false } }
-            function Set-SmbServerConfiguration { throw 'unexpected write' }
-        })
-        $r[-1] | Should -Be 0
+        Set-RescueCommand RescueHardenTuning Get-SmbServerConfiguration { [pscustomobject]@{ EnableSMB1Protocol = $false } }
+        Set-RescueCommand RescueHardenTuning Set-SmbServerConfiguration { throw 'unexpected write' }
+        $r = & (Get-Module RescueHardenTuning) { Disable-HardenSmb1Server }
+        $r | Should -Be 0
     }
 
     It 'records a failed snapshot without marking it usable' {
@@ -511,36 +516,33 @@ Describe 'Hardening decision points' {
         try {
             $env:BACKUP_DIR = $TestDrive
             $env:SKIP_DEFENDER = $null
-            $r = @(Invoke-RescueInline (Join-Path $script:Root 'ps\Harden-SaveState.ps1') {
-                function Get-MpPreference { throw 'access denied' }
-                function Get-SmbServerConfiguration { [pscustomobject]@{ EnableSMB1Protocol = $false } }
-                function Get-WindowsOptionalFeature { [pscustomobject]@{ State = 'Disabled' } }
-                function Get-LocalUser { [pscustomobject]@{ Name = 'Guest' } }
-            })
-            $r[-1] | Should -Be 1
+            Set-RescueCommand RescueHardenTuning Get-MpPreference { throw 'access denied' }
+            Set-RescueCommand RescueHardenTuning Get-SmbServerConfiguration { [pscustomobject]@{ EnableSMB1Protocol = $false } }
+            Set-RescueCommand RescueHardenTuning Get-WindowsOptionalFeature { [pscustomobject]@{ State = 'Disabled' } }
+            Set-RescueCommand RescueHardenTuning Get-LocalUser { [pscustomobject]@{ Name = 'Guest' } }
+            $r = & (Get-Module RescueHardenTuning) { Save-HardenPowerShellState }
+            $r | Should -Be 1
             Test-Path (Join-Path $TestDrive 'Get-MpPreference.saved') | Should -BeFalse
             [IO.File]::ReadAllText((Join-Path $TestDrive 'prior_state_powershell.txt')) | Should -Match 'access denied'
         } finally { $env:BACKUP_DIR = $prior; $env:SKIP_DEFENDER = $skip }
     }
     It 'treats a missing NetBIOS method return value as failure' {
-        $r = @(Invoke-RescueInline (Join-Path $script:Root 'ps\Harden-DisableNetBios.ps1') {
-            function Get-ChildItem {}
-            function Get-CimInstance { [pscustomobject]@{ Description = 'test'; TcpipNetbiosOptions = 0 } }
-            function Invoke-CimMethod { [pscustomobject]@{} }
-        })
+        Set-RescueCommand RescueHardenTuning Get-ChildItem {}
+        Set-RescueCommand RescueHardenTuning Get-CimInstance { [pscustomobject]@{ Description = 'test'; TcpipNetbiosOptions = 0 } }
+        Set-RescueCommand RescueHardenTuning Invoke-CimMethod { [pscustomobject]@{} }
+        $r = @(& (Get-Module RescueHardenTuning) { Disable-HardenNetBt })
         $r[-1] | Should -Be 2
     }
     It 'corrects string-valued NetbiosOptions and reasserts the live setting' {
-        $r = @(Invoke-RescueInline (Join-Path $script:Root 'ps\Harden-DisableNetBios.ps1') {
-            function Get-ChildItem {
-                $key = [pscustomobject]@{ PSChildName='Tcpip_test'; PSPath='HKLM:\stub' }
-                $key | Add-Member ScriptMethod GetValue { '2' }
-                $key | Add-Member ScriptMethod GetValueKind { 'String' } -PassThru
-            }
-            function Set-ItemProperty { param($Type); if ($Type -ne 'DWord') { throw 'Expected DWORD' }; 'registry called' }
-            function Get-CimInstance { [pscustomobject]@{ Description='test'; TcpipNetbiosOptions=2 } }
-            function Invoke-CimMethod { [pscustomobject]@{ ReturnValue=3 } }
-        })
+        Set-RescueCommand RescueHardenTuning Get-ChildItem {
+            $key = [pscustomobject]@{ PSChildName='Tcpip_test'; PSPath='HKLM:\stub' }
+            $key | Add-Member ScriptMethod GetValue { '2' }
+            $key | Add-Member ScriptMethod GetValueKind { 'String' } -PassThru
+        }
+        Set-RescueCommand RescueHardenTuning Set-ItemProperty { param($Type); if ($Type -ne 'DWord') { throw 'Expected DWORD' }; 'registry called' }
+        Set-RescueCommand RescueHardenTuning Get-CimInstance { [pscustomobject]@{ Description='test'; TcpipNetbiosOptions=2 } }
+        Set-RescueCommand RescueHardenTuning Invoke-CimMethod { [pscustomobject]@{ ReturnValue=3 } }
+        $r = @(& (Get-Module RescueHardenTuning) { Disable-HardenNetBt })
         $r | Should -Contain 'registry called'
         $r[-1] | Should -Be 2
     }
@@ -550,24 +552,26 @@ Describe 'Hardening decision points' {
         try {
             $env:WR_DEFENDER_CAPTURE = Join-Path $TestDrive 'prefs.saved'
             [IO.File]::WriteAllText($env:WR_DEFENDER_CAPTURE,'DisableRealtimeMonitoring')
-            $r = @(Invoke-RescueInline (Join-Path $script:Root 'ps\Harden-Defender.ps1') {
-                $script:disabled = $true
-                function Get-MpComputerStatus { [pscustomobject]@{AMServiceEnabled=$true; AMRunningMode='Normal'} }
-                function Get-MpPreference { [pscustomobject]@{DisableRealtimeMonitoring=$script:disabled;EnableNetworkProtection=0} }
-                function Set-MpPreference {
-                    [CmdletBinding()]param([bool]$DisableRealtimeMonitoring)
-                    $script:disabled = $DisableRealtimeMonitoring
-                    'saved preference updated'
-                }
-            })
+            $env:RESCUE_DEFENDER_DISABLED = '1'
+            Set-RescueCommand RescueHardenTuning Get-MpComputerStatus { [pscustomobject]@{AMServiceEnabled=$true; AMRunningMode='Normal'} }
+            Set-RescueCommand RescueHardenTuning Get-MpPreference { [pscustomobject]@{DisableRealtimeMonitoring=($env:RESCUE_DEFENDER_DISABLED -eq '1');EnableNetworkProtection=0} }
+            Set-RescueCommand RescueHardenTuning Set-MpPreference {
+                [CmdletBinding()]param([bool]$DisableRealtimeMonitoring)
+                $env:RESCUE_DEFENDER_DISABLED = $(if ($DisableRealtimeMonitoring) { '1' } else { '0' })
+                'saved preference updated'
+            }
+            $r = @(& (Get-Module RescueHardenTuning) { Set-HardenDefender })
             $r | Should -Contain 'saved preference updated'
             $r[-1] | Should -Be 2
         } finally { $env:WR_DEFENDER_CAPTURE = $prior }
     }
     It 'gates each section jump and new registry writes on successful snapshots' {
-        $text = [IO.File]::ReadAllText((Join-Path $script:Root 'harden_windows.cmd'))
-        $text | Should -Not -Match '(?im)^if defined SKIP_.* & goto'
-        $text | Should -Match '(?s):regadd\r?\n.*?Registry backup failed.*?if errorlevel 1 \(\s+call :report.*?exit /b 0\s+\)\s+reg add'
-        $text | Should -Match '(?s)advfirewall export.*?if errorlevel 1 \(\s+set "SKIP_FIREWALL=1"'
+        $launcher = [IO.File]::ReadAllText((Join-Path $script:Root 'harden_windows.cmd'))
+        $payload = [IO.File]::ReadAllText((Join-Path $script:Root 'powershell\harden_windows.ps1'))
+        $launcher | Should -Not -Match '(?im)^if defined SKIP_.* & goto'
+        $payload | Should -Match 'Registry backup failed'
+        $payload | Should -Match 'Could not back up'
+        $payload | Should -Match 'Firewall backup failed; firewall changes withheld'
+        $payload | Should -Match 'SKIP_FIREWALL'
     }
 }

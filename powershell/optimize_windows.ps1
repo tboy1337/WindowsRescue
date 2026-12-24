@@ -1,8 +1,9 @@
 Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
 $script:CommandOptions = $args -join ' '
-$script:Launcher = $PSCommandPath
+$script:Launcher = $env:WR_SELF
 if (-not $script:Launcher) { $script:Launcher = $env:OPTWIN_SELF }
+if (-not $script:Launcher) { $script:Launcher = $PSCommandPath }
 
 # ----------------------------------------------------------------------------
 # Constants and script state

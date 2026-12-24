@@ -4,9 +4,9 @@
 ![License](https://img.shields.io/badge/License-CRL-green?style=flat-square)
 ![Version](https://img.shields.io/badge/Version-2.0.0-brightgreen?style=flat-square)
 
-WindowsRescue is a set of standalone `.cmd` repair scripts intended for Windows 10 and Windows 11. The launchers embed their PowerShell; staging differs by script and privilege level.
+WindowsRescue is a set of standalone `.cmd` repair scripts intended for Windows 10 and Windows 11. Each PowerShell-bodied launcher keeps a readable payload after `:WR_PAYLOAD`, extracts it into a locked-down staging directory, and runs it with Windows PowerShell `-File`.
 
-The repository also keeps a decoded copy of that PowerShell for tests and PSScriptAnalyzer. The full scripts are in `powershell\`. The short commands are under `ps\`. The batch files do not call those copies.
+The repository also keeps a decoded copy of that PowerShell for tests and PSScriptAnalyzer. The full scripts are in `powershell\`. The short commands are under `ps\`. The batch files do not call those copies. After editing a `powershell\` copy, run `sync_embedded_payloads.ps1` so the matching `.cmd` stays byte-identical.
 
 This is not a non-destructive toolkit. Some scripts reset networking, restore the firewall, rename Windows Update caches, delete temporary files, or restart the computer after a confirmation. Read the list below before you run one.
 
@@ -17,6 +17,8 @@ The license is the Commercial Restricted License in [LICENSE.md](LICENSE.md).
 - Windows 10 or Windows 11
 - Windows PowerShell 5.1, which is included with Windows
 - Administrator approval for the repair scripts that change the system
+- A writable staging directory: `%SystemRoot%\Logs` when elevated, or `%LOCALAPPDATA%\WindowsRescue` when not
+- Script execution that allows `-ExecutionPolicy RemoteSigned`. Group Policy Restricted or AllSigned is unsupported
 - [App Installer](https://apps.microsoft.com/detail/9nblggh4nns1) (`winget`) for `update_windows_programs.cmd`
 
 Run `update_windows_programs.cmd` and `update_windows_store.cmd` as the user who owns the packages.
@@ -33,7 +35,7 @@ The checks in `tests\` compare each checked-in `.ps1` with the PowerShell still 
 Import-Module Pester -MinimumVersion 5.0
 $result = Invoke-Pester -Path .\tests -PassThru
 if ($result.Result -ne 'Passed') { throw 'WindowsRescue tests failed' }
-blinter .
+blinter . --baseline blinter-baseline.json
 ```
 
 On Linux or WSL, run `bash tests/repair_ubuntu_tests.sh` for the isolated Ubuntu scenarios and `shellcheck Misc/repair_ubuntu.sh tests/repair_ubuntu_tests.sh` for static analysis. Do not run repair scripts as a substitute for these tests.

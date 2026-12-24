@@ -12,7 +12,7 @@ BeforeAll {
     . (Join-Path $PSScriptRoot 'RepairTestHelpers.ps1')
     $script:Root = Get-RescueRoot
     $script:priorEnvironment = @{}
-    foreach ($key in 'SKIP_DEFENDER','SKIP_SMB','SKIP_GUEST','RESCUE_IMPORTED','WINGET_LOG','TTS_MESSAGE','BACKUP_DIR','RESCUE_GUEST_CALLED','RESCUE_NETBIOS') {
+    foreach ($key in 'SKIP_DEFENDER','SKIP_SMB','SKIP_GUEST','RESCUE_IMPORTED','WINGET_LOG','TTS_MESSAGE','BACKUP_DIR','RESCUE_GUEST_CALLED','RESCUE_NETBIOS','WR_DEFENDER_CAPTURE') {
         $script:priorEnvironment[$key] = [Environment]::GetEnvironmentVariable($key)
         [Environment]::SetEnvironmentVariable($key, $null)
     }
@@ -29,11 +29,11 @@ Describe 'Checked-in scripts match the batch files' {
         $root = [IO.Directory]::CreateDirectory((Join-Path $TestDrive 'inventory')).FullName
         $null = [IO.Directory]::CreateDirectory((Join-Path $root 'powershell'))
         $null = [IO.Directory]::CreateDirectory((Join-Path $root 'Misc'))
-        [IO.File]::WriteAllText((Join-Path $root 'standalone.cmd'), ":write_ps1`r`n")
-        [IO.File]::WriteAllText((Join-Path $root 'optimizer.cmd'), ":OPTWIN_PAYLOAD`r`n")
+        [IO.File]::WriteAllText((Join-Path $root 'standalone.cmd'), ":WR_PAYLOAD`r`n")
+        [IO.File]::WriteAllText((Join-Path $root 'optimizer.cmd'), ":WR_PAYLOAD`r`n")
         [IO.File]::WriteAllText((Join-Path $root 'powershell\decoded.ps1'), '')
         [IO.File]::WriteAllText((Join-Path $root 'Misc\other.ps1'), '')
-        [IO.File]::WriteAllText((Join-Path $root 'Misc\wrapped.cmd'), ":write_ps1`r`n")
+        [IO.File]::WriteAllText((Join-Path $root 'Misc\wrapped.cmd'), ":WR_PAYLOAD`r`n")
         $pairs = @(Get-RescuePayloadPair $root)
         $pairs.Name | Should -Be @('decoded.cmd', 'Misc\wrapped.cmd', 'optimizer.cmd', 'standalone.cmd')
         ($pairs | Where-Object Name -eq 'Misc\wrapped.cmd').Copy |
@@ -46,32 +46,48 @@ Describe 'Checked-in scripts match the batch files' {
         [IO.File]::Copy($Command, $staged)
         $text = [IO.File]::ReadAllText($staged)
         Assert-RescueExtractionBranch $text
-        $launcher = ($text -split '(?im)^:(?:write_ps1|OPTWIN_PAYLOAD)\s*$', 2)[0]
+        $launcher = ($text -split '(?im)^:WR_PAYLOAD\s*$', 2)[0]
         $launcher | Should -Not -Match ([regex]::Escape([IO.Path]::GetFileName($Copy)))
         $expected = (Get-FileHash -LiteralPath $Copy).Hash
         $dest = Join-Path $directory 'decoded script.ps1'
         $environment = @{ WINDOWSRESCUE_EXTRACT = $dest; PATH = ''; TEMP = $directory; SystemRoot = [Environment]::GetFolderPath('Windows') }
-        if ($text -notmatch '(?m)^:OPTWIN_PAYLOAD\r?$') {
-            # Echo writers need only cmd builtins, never a real Windows tree.
-            $environment.SystemRoot = $directory
-            $null = [IO.Directory]::CreateDirectory((Join-Path $directory 'System32'))
-        }
         Invoke-RescueTestProcess (Join-Path ([Environment]::SystemDirectory) 'cmd.exe') ('/d /v:off /s /c ""{0}""' -f $staged) $directory $environment | Should -Be 0
         (Get-FileHash -LiteralPath $dest).Hash | Should -BeExactly $expected
+        [IO.File]::WriteAllText($dest, 'keep')
+        Invoke-RescueTestProcess (Join-Path ([Environment]::SystemDirectory) 'cmd.exe') ('/d /v:off /s /c ""{0}""' -f $staged) $directory $environment | Should -Not -Be 0
+        [IO.File]::ReadAllText($dest) | Should -BeExactly 'keep'
     }
 
     It 'rejects unsafe extraction paths before any process starts' {
         $text = [IO.File]::ReadAllText((Join-Path $script:Root 'repair_path.cmd'))
         foreach ($modified in @(
             $text.Replace('if defined WINDOWSRESCUE_EXTRACT', 'if not defined WINDOWSRESCUE_EXTRACT'),
-            $text.Replace('if defined WINDOWSRESCUE_EXTRACT', "call :admin_ok`r`nif defined WINDOWSRESCUE_EXTRACT"),
-            $text.Replace('echo(param^(', 'echo(param^( & call :admin_ok'),
-            $text.Replace('rem The extraction gate requires this caller-supplied path.', 'rem The extraction gate requires this caller-supplied path. & call :admin_ok'),
-            $text.Replace('rem LINT:IGNORE SEC020', 'rem LINT:IGNORE SEC020 & call :admin_ok'),
-            $text.Replace('goto :write_ps1', 'goto :admin_ok')
+            $text.Replace('if defined WINDOWSRESCUE_EXTRACT', "call :stage_payload`r`nif defined WINDOWSRESCUE_EXTRACT"),
+            $text.Replace('rem The extraction gate requires this caller-supplied path.', 'rem The extraction gate requires this caller-supplied path. & call :stage_payload'),
+            $text.Replace('call :extract_payload', 'call :stage_payload'),
+            $text.Replace('-ExecutionPolicy RemoteSigned -File', '-File')
         )) { { Assert-RescueExtractionBranch $modified } | Should -Throw }
         $optimizer = [IO.File]::ReadAllText((Join-Path $script:Root 'optimize_windows.cmd'))
-        { Assert-RescueExtractionBranch ($optimizer.Replace('; exit 0 }; $options', ' }; $options')) } | Should -Throw
+        { Assert-RescueExtractionBranch ($optimizer.Replace('CreateNew', 'Create')) } | Should -Throw
+    }
+
+    It 'fails closed when the staging directory cannot be created' {
+        $directory = [IO.Directory]::CreateDirectory((Join-Path $TestDrive 'stage-fail')).FullName
+        $fake = [IO.Directory]::CreateDirectory((Join-Path $directory 'Windows')).FullName
+        $null = New-Item -ItemType Junction -Path (Join-Path $fake 'System32') -Target ([Environment]::SystemDirectory)
+        [IO.File]::WriteAllText((Join-Path $fake 'Logs'), 'not a directory')
+        $staged = Join-Path $directory 'repair_path.cmd'
+        [IO.File]::Copy((Join-Path $script:Root 'repair_path.cmd'), $staged)
+        $environment = @{
+            PATH = ''
+            TEMP = $directory
+            LOCALAPPDATA = (Join-Path $directory 'missing-local')
+            SystemRoot = $fake
+            WINDOWSRESCUE_EXTRACT = ''
+        }
+        [IO.File]::WriteAllText((Join-Path $directory 'missing-local'), 'not a directory')
+        Invoke-RescueTestProcess (Join-Path ([Environment]::SystemDirectory) 'cmd.exe') ('/d /v:off /s /c ""{0}""' -f $staged) $directory $environment | Should -Not -Be 0
+        @(Get-ChildItem -LiteralPath $directory -Filter '*.ps1' -File -Recurse -ErrorAction SilentlyContinue).Count | Should -Be 0
     }
 }
 
@@ -103,10 +119,12 @@ Describe 'Batch files still embed their PowerShell' {
         $store = [System.IO.File]::ReadAllText((Join-Path $script:Root 'update_windows_store.cmd'))
         $harden = [System.IO.File]::ReadAllText((Join-Path $script:Root 'harden_windows.cmd'))
         $update | Should -Match '-Command "'
-        ($store -split '(?m)^:write_ps1', 2)[0] | Should -Not -Match 'RunAs|Request-ProcessElevation|fltmc|net session'
+        ($store -split '(?m)^:WR_PAYLOAD', 2)[0] | Should -Not -Match 'RunAs|Request-ProcessElevation|Administrator privileges'
         $harden | Should -Match 'Checkpoint-Computer'
         $update | Should -Not -Match 'Request-ProcessElevation\.ps1'
         $harden | Should -Not -Match 'Harden-SaveState\.ps1'
+        $harden | Should -Match ':WR_PAYLOAD'
+        $store | Should -Match '-ExecutionPolicy RemoteSigned -File'
     }
 }
 
@@ -837,16 +855,22 @@ public class RescueSpeechProbe {
 }
 
 Describe 'Hardening command behavior' {
+    BeforeAll {
+        $null = Import-RescueScriptFunction (Get-RescueScriptPath harden_windows.ps1) RescueHarden
+    }
+    AfterAll {
+        Remove-Module -Name RescueHarden -Force -ErrorAction SilentlyContinue
+    }
+
     It 'records Defender, SMB, feature, and account state' {
         $backup = Join-Path $TestDrive 'backup'
         New-Item -ItemType Directory -Path $backup | Out-Null
         $env:BACKUP_DIR = $backup
-        $code = Invoke-RescueInline -Path (Join-Path $script:Root 'ps\Harden-SaveState.ps1') -Prelude {
-            function Get-MpPreference { [pscustomobject]@{ DisableRealtimeMonitoring = $false } }
-            function Get-SmbServerConfiguration { [pscustomobject]@{ EnableSMB1Protocol = $false } }
-            function Get-WindowsOptionalFeature { [pscustomobject]@{ FeatureName = 'SMB1Protocol'; State = 'Disabled' } }
-            function Get-LocalUser { [pscustomobject]@{ Name = 'Guest'; Enabled = $false; SID = 'S-1-5-21-501' } }
-        }
+        Set-RescueCommand RescueHarden Get-MpPreference { [pscustomobject]@{ DisableRealtimeMonitoring = $false } }
+        Set-RescueCommand RescueHarden Get-SmbServerConfiguration { [pscustomobject]@{ EnableSMB1Protocol = $false } }
+        Set-RescueCommand RescueHarden Get-WindowsOptionalFeature { [pscustomobject]@{ FeatureName = 'SMB1Protocol'; State = 'Disabled' } }
+        Set-RescueCommand RescueHarden Get-LocalUser { [pscustomobject]@{ Name = 'Guest'; Enabled = $false; SID = 'S-1-5-21-501' } }
+        $code = & (Get-Module RescueHarden) { Save-HardenPowerShellState }
         $code | Should -Be 0
         $saved = [System.IO.File]::ReadAllText((Join-Path $backup 'prior_state_powershell.txt'))
         $saved | Should -Match 'Get-MpPreference'
@@ -859,12 +883,11 @@ Describe 'Hardening command behavior' {
         $backup = Join-Path $TestDrive 'backup-unavailable'
         New-Item -ItemType Directory -Path $backup | Out-Null
         $env:BACKUP_DIR = $backup
-        $code = Invoke-RescueInline -Path (Join-Path $script:Root 'ps\Harden-SaveState.ps1') -Prelude {
-            function Get-MpPreference { throw 'defender missing' }
-            function Get-SmbServerConfiguration { throw 'smb missing' }
-            function Get-WindowsOptionalFeature { throw 'feature missing' }
-            function Get-LocalUser { throw 'users missing' }
-        }
+        Set-RescueCommand RescueHarden Get-MpPreference { throw 'defender missing' }
+        Set-RescueCommand RescueHarden Get-SmbServerConfiguration { throw 'smb missing' }
+        Set-RescueCommand RescueHarden Get-WindowsOptionalFeature { throw 'feature missing' }
+        Set-RescueCommand RescueHarden Get-LocalUser { throw 'users missing' }
+        $code = & (Get-Module RescueHarden) { Save-HardenPowerShellState }
         $code | Should -Be 1
         Test-Path (Join-Path $backup 'Get-MpPreference.saved') | Should -BeFalse
         $saved = [System.IO.File]::ReadAllText((Join-Path $backup 'prior_state_powershell.txt'))
@@ -872,142 +895,118 @@ Describe 'Hardening command behavior' {
     }
 
     It 'creates a restore point or reports that it was not created' {
-        $created = @(Invoke-RescueInline -Path (Join-Path $script:Root 'ps\Harden-RestorePoint.ps1') -Prelude {
-                function Checkpoint-Computer { }
-            })
+        Set-RescueCommand RescueHarden Checkpoint-Computer { }
+        $created = @(& (Get-Module RescueHarden) { New-HardenRestorePoint })
         $created[-1] | Should -Be 0
         ($created -join ' ') | Should -Match 'Restore point created'
-        $failed = @(Invoke-RescueInline -Path (Join-Path $script:Root 'ps\Harden-RestorePoint.ps1') -Prelude {
-                function Checkpoint-Computer { throw 'system restore is off' }
-            })
+        Set-RescueCommand RescueHarden Checkpoint-Computer { throw 'system restore is off' }
+        $failed = @(& (Get-Module RescueHarden) { New-HardenRestorePoint })
         $failed[-1] | Should -Be 1
-        $warned = @(Invoke-RescueInline -Path (Join-Path $script:Root 'ps\Harden-RestorePoint.ps1') -Prelude {
-                function Checkpoint-Computer {
-                    [CmdletBinding()]
-                    param($Description, $RestorePointType)
-                    $null = $Description, $RestorePointType
-                    Write-Warning 'only one restore point is allowed every 24 hours'
-                }
-            })
+        Set-RescueCommand RescueHarden Checkpoint-Computer {
+            [CmdletBinding()]
+            param($Description, $RestorePointType)
+            $null = $Description, $RestorePointType
+            Write-Warning 'only one restore point is allowed every 24 hours'
+        }
+        $warned = @(& (Get-Module RescueHarden) { New-HardenRestorePoint })
         $warned[-1] | Should -Be 3
     }
 
     It 'skips Defender when the engine is off and verifies a normal configuration' {
-        $skipped = @(Invoke-RescueInline -Path (Join-Path $script:Root 'ps\Harden-Defender.ps1') -Prelude {
-                function Get-MpComputerStatus { [pscustomobject]@{ AMServiceEnabled = $false; AMRunningMode = 'Normal' } }
-                function Set-MpPreference { throw 'should not change Defender' }
-            })
+        Set-RescueCommand RescueHarden Get-MpComputerStatus { [pscustomobject]@{ AMServiceEnabled = $false; AMRunningMode = 'Normal' } }
+        Set-RescueCommand RescueHarden Set-MpPreference { throw 'should not change Defender' }
+        $skipped = @(& (Get-Module RescueHarden) { Set-HardenDefender })
         $skipped[-1] | Should -Be 3
-        $passive = @(Invoke-RescueInline -Path (Join-Path $script:Root 'ps\Harden-Defender.ps1') -Prelude {
-                function Get-MpComputerStatus { [pscustomobject]@{ AMServiceEnabled = $true; AMRunningMode = 'Passive' } }
-                function Set-MpPreference { throw 'should not change Defender' }
-            })
+        Set-RescueCommand RescueHarden Get-MpComputerStatus { [pscustomobject]@{ AMServiceEnabled = $true; AMRunningMode = 'Passive' } }
+        $passive = @(& (Get-Module RescueHarden) { Set-HardenDefender })
         $passive[-1] | Should -Be 3
-        $verified = @(Invoke-RescueInline -Path (Join-Path $script:Root 'ps\Harden-Defender.ps1') -Prelude {
-                function Get-MpComputerStatus { [pscustomobject]@{ AMServiceEnabled = $true; AMRunningMode = 'Normal' } }
-                function Set-MpPreference { }
-                function Get-MpPreference {
-                    [pscustomobject]@{
-                        DisableRealtimeMonitoring = $false
-                        DisableBehaviorMonitoring = $false
-                        DisableIOAVProtection    = $false
-                        DisableScriptScanning    = $false
-                        EnableNetworkProtection  = 'Enabled'
-                        PUAProtection            = '1'
-                    }
-                }
-            })
+        Set-RescueCommand RescueHarden Get-MpComputerStatus { [pscustomobject]@{ AMServiceEnabled = $true; AMRunningMode = 'Normal' } }
+        Set-RescueCommand RescueHarden Set-MpPreference { }
+        Set-RescueCommand RescueHarden Get-MpPreference {
+            [pscustomobject]@{
+                DisableRealtimeMonitoring = $false
+                DisableBehaviorMonitoring = $false
+                DisableIOAVProtection    = $false
+                DisableScriptScanning    = $false
+                EnableNetworkProtection  = 'Enabled'
+                PUAProtection            = '1'
+            }
+        }
+        $verified = @(& (Get-Module RescueHarden) { Set-HardenDefender })
         $verified[-1] | Should -Be 0
-        $blocked = @(Invoke-RescueInline -Path (Join-Path $script:Root 'ps\Harden-Defender.ps1') -Prelude {
-                function Get-MpComputerStatus { [pscustomobject]@{ AMServiceEnabled = $true; AMRunningMode = 'Normal' } }
-                function Set-MpPreference { }
-                function Get-MpPreference {
-                    [pscustomobject]@{
-                        DisableRealtimeMonitoring = $true
-                        DisableBehaviorMonitoring = $false
-                        DisableIOAVProtection    = $false
-                        DisableScriptScanning    = $false
-                        EnableNetworkProtection  = 'Enabled'
-                        PUAProtection            = 'Enabled'
-                    }
-                }
-            })
+        Set-RescueCommand RescueHarden Get-MpPreference {
+            [pscustomobject]@{
+                DisableRealtimeMonitoring = $true
+                DisableBehaviorMonitoring = $false
+                DisableIOAVProtection    = $false
+                DisableScriptScanning    = $false
+                EnableNetworkProtection  = 'Enabled'
+                PUAProtection            = 'Enabled'
+            }
+        }
+        $blocked = @(& (Get-Module RescueHarden) { Set-HardenDefender })
         $blocked[-1] | Should -Be 2
     }
 
     It 'disables the SMB1 server only when the change sticks' {
-        $done = Invoke-RescueInline -Path (Join-Path $script:Root 'ps\Harden-Smb1Server.ps1') -Prelude {
-            function Set-SmbServerConfiguration { }
-            function Get-SmbServerConfiguration { [pscustomobject]@{ EnableSMB1Protocol = $false } }
-        }
+        Set-RescueCommand RescueHarden Set-SmbServerConfiguration { }
+        Set-RescueCommand RescueHarden Get-SmbServerConfiguration { [pscustomobject]@{ EnableSMB1Protocol = $false } }
+        $done = & (Get-Module RescueHarden) { Disable-HardenSmb1Server }
         @($done)[-1] | Should -Be 0
-        $stuck = Invoke-RescueInline -Path (Join-Path $script:Root 'ps\Harden-Smb1Server.ps1') -Prelude {
-            function Set-SmbServerConfiguration { }
-            function Get-SmbServerConfiguration { [pscustomobject]@{ EnableSMB1Protocol = $true } }
-        }
+        Set-RescueCommand RescueHarden Get-SmbServerConfiguration { [pscustomobject]@{ EnableSMB1Protocol = $true } }
+        $stuck = & (Get-Module RescueHarden) { Disable-HardenSmb1Server }
         @($stuck)[-1] | Should -Be 2
-        $broken = @(Invoke-RescueInline -Path (Join-Path $script:Root 'ps\Harden-Smb1Server.ps1') -Prelude {
-                function Get-SmbServerConfiguration { [pscustomobject]@{ EnableSMB1Protocol = $true } }
-                function Set-SmbServerConfiguration { throw 'access denied' }
-            })
+        Set-RescueCommand RescueHarden Set-SmbServerConfiguration { throw 'access denied' }
+        $broken = @(& (Get-Module RescueHarden) { Disable-HardenSmb1Server })
         $broken[-1] | Should -Be 1
     }
 
     It 'disables the SMB1 feature when it is enabled' {
-        $idle = @(Invoke-RescueInline -Path (Join-Path $script:Root 'ps\Harden-Smb1Feature.ps1') -Prelude {
-                function Get-WindowsOptionalFeature { [pscustomobject]@{ State = 'Disabled' } }
-                function Disable-WindowsOptionalFeature { throw 'should not disable' }
-            })
+        Set-RescueCommand RescueHarden Get-WindowsOptionalFeature { [pscustomobject]@{ State = 'Disabled' } }
+        Set-RescueCommand RescueHarden Disable-WindowsOptionalFeature { throw 'should not disable' }
+        $idle = @(& (Get-Module RescueHarden) { Disable-HardenSmb1Feature })
         $idle[-1] | Should -Be 0
         ($idle -join ' ') | Should -Match 'not enabled'
-        $removed = @(Invoke-RescueInline -Path (Join-Path $script:Root 'ps\Harden-Smb1Feature.ps1') -Prelude {
-                function Get-WindowsOptionalFeature { [pscustomobject]@{ State = 'Enabled' } }
-                function Disable-WindowsOptionalFeature { [pscustomobject]@{ RestartNeeded = $true } }
-            })
+        Set-RescueCommand RescueHarden Get-WindowsOptionalFeature { [pscustomobject]@{ State = 'Enabled' } }
+        Set-RescueCommand RescueHarden Disable-WindowsOptionalFeature { [pscustomobject]@{ RestartNeeded = $true } }
+        $removed = @(& (Get-Module RescueHarden) { Disable-HardenSmb1Feature })
         $removed[-1] | Should -Be 0
         ($removed -join ' ') | Should -Match 'Restart required'
     }
 
     It 'disables the built-in Guest account when it is enabled' {
-        $missing = @(Invoke-RescueInline -Path (Join-Path $script:Root 'ps\Harden-DisableGuest.ps1') -Prelude {
-                function Get-LocalUser { @() }
-                function Disable-LocalUser { throw 'should not disable' }
-            })
+        Set-RescueCommand RescueHarden Get-LocalUser { @() }
+        Set-RescueCommand RescueHarden Disable-LocalUser { throw 'should not disable' }
+        $missing = @(& (Get-Module RescueHarden) { Disable-HardenGuest })
         $missing[-1] | Should -Be 0
         $env:RESCUE_GUEST_CALLED = '0'
-        $already = Invoke-RescueInline -Path (Join-Path $script:Root 'ps\Harden-DisableGuest.ps1') -Prelude {
-            function Get-LocalUser { [pscustomobject]@{ Name = 'Guest'; Enabled = $false; SID = [pscustomobject]@{ Value = 'S-1-5-21-501' } } }
-            function Disable-LocalUser { $env:RESCUE_GUEST_CALLED = '1' }
-        }
+        Set-RescueCommand RescueHarden Get-LocalUser { [pscustomobject]@{ Name = 'Guest'; Enabled = $false; SID = [pscustomobject]@{ Value = 'S-1-5-21-501' } } }
+        Set-RescueCommand RescueHarden Disable-LocalUser { $env:RESCUE_GUEST_CALLED = '1' }
+        $already = & (Get-Module RescueHarden) { Disable-HardenGuest }
         @($already)[-1] | Should -Be 0
         $env:RESCUE_GUEST_CALLED | Should -Be '0'
-        $turnedOff = Invoke-RescueInline -Path (Join-Path $script:Root 'ps\Harden-DisableGuest.ps1') -Prelude {
-            function Get-LocalUser { [pscustomobject]@{ Name = 'Guest'; Enabled = $true; SID = [pscustomobject]@{ Value = 'S-1-5-21-501' } } }
-            function Disable-LocalUser { $env:RESCUE_GUEST_CALLED = '1' }
-        }
+        Set-RescueCommand RescueHarden Get-LocalUser { [pscustomobject]@{ Name = 'Guest'; Enabled = $true; SID = [pscustomobject]@{ Value = 'S-1-5-21-501' } } }
+        $turnedOff = & (Get-Module RescueHarden) { Disable-HardenGuest }
         @($turnedOff)[-1] | Should -Be 0
         $env:RESCUE_GUEST_CALLED | Should -Be '1'
     }
 
     It 'sets NetBIOS off and reports an adapter that rejects the change' {
         $env:RESCUE_NETBIOS = '0'
-        $ok = Invoke-RescueInline -Path (Join-Path $script:Root 'ps\Harden-DisableNetBios.ps1') -Prelude {
-            function Get-ChildItem {
-                $key = [pscustomobject]@{ PSChildName = 'Tcpip_{1}'; PSPath = 'HKLM:\stub' }
-                $key | Add-Member ScriptMethod GetValue { 1 } -PassThru
-            }
-            function Set-ItemProperty { $env:RESCUE_NETBIOS = '1' }
-            function Get-CimInstance { [pscustomobject]@{ Description = 'Ethernet' } }
-            function Invoke-CimMethod { [pscustomobject]@{ ReturnValue = 0 } }
+        Set-RescueCommand RescueHarden Get-ChildItem {
+            $key = [pscustomobject]@{ PSChildName = 'Tcpip_{1}'; PSPath = 'HKLM:\stub' }
+            $key | Add-Member ScriptMethod GetValue { 1 } -PassThru
         }
+        Set-RescueCommand RescueHarden Set-ItemProperty { $env:RESCUE_NETBIOS = '1' }
+        Set-RescueCommand RescueHarden Get-CimInstance { [pscustomobject]@{ Description = 'Ethernet' } }
+        Set-RescueCommand RescueHarden Invoke-CimMethod { [pscustomobject]@{ ReturnValue = 0 } }
+        $ok = & (Get-Module RescueHarden) { Disable-HardenNetBt }
         @($ok)[-1] | Should -Be 0
         $env:RESCUE_NETBIOS | Should -Be '1'
-        $rejected = Invoke-RescueInline -Path (Join-Path $script:Root 'ps\Harden-DisableNetBios.ps1') -Prelude {
-            function Get-ChildItem { @() }
-            function Set-ItemProperty { }
-            function Get-CimInstance { [pscustomobject]@{ Description = 'Ethernet' } }
-            function Invoke-CimMethod { [pscustomobject]@{ ReturnValue = 5 } }
-        }
+        Set-RescueCommand RescueHarden Get-ChildItem { @() }
+        Set-RescueCommand RescueHarden Set-ItemProperty { }
+        Set-RescueCommand RescueHarden Invoke-CimMethod { [pscustomobject]@{ ReturnValue = 5 } }
+        $rejected = & (Get-Module RescueHarden) { Disable-HardenNetBt }
         @($rejected)[-1] | Should -Be 2
     }
 }
