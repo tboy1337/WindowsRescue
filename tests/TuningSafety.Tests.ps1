@@ -575,3 +575,245 @@ Describe 'Hardening decision points' {
         $payload | Should -Match 'SKIP_FIREWALL'
     }
 }
+
+Describe 'Virtual machine setup launcher' {
+    BeforeAll {
+        $script:VmLauncher = Join-Path $script:Root 'Misc\setup_virtual_machine.cmd'
+        $script:VmText = [IO.File]::ReadAllText($script:VmLauncher)
+        function Invoke-VmBatch {
+            param([string]$Options, [hashtable]$Environment = @{})
+            $info = [Diagnostics.ProcessStartInfo]::new()
+            $info.FileName = "$env:SystemRoot\System32\cmd.exe"
+            $info.Arguments = '/d /c ""{0}" {1}"' -f $script:VmLauncher, $Options
+            $info.UseShellExecute = $false
+            $info.RedirectStandardOutput = $true
+            $info.RedirectStandardError = $true
+            foreach ($name in $Environment.Keys) { $info.EnvironmentVariables[$name] = $Environment[$name] }
+            $p = [Diagnostics.Process]::Start($info)
+            try {
+                $stdout = $p.StandardOutput.ReadToEndAsync()
+                $stderr = $p.StandardError.ReadToEndAsync()
+                if (-not $p.WaitForExit(30000)) { $p.Kill(); throw 'Virtual machine setup test timed out' }
+                [pscustomobject]@{ Code = $p.ExitCode; Text = $stdout.Result + $stderr.Result }
+            } finally { $p.Dispose() }
+        }
+    }
+
+    It 'prints help for <Switch> without changing the machine' -ForEach @(
+        @{ Switch = '/help' }, @{ Switch = '/?' }
+    ) {
+        $null = [IO.Directory]::CreateDirectory((Join-Path $TestDrive 'System32'))
+        $r = Invoke-VmBatch $Switch @{ SystemRoot = $TestDrive; PATH = '' }
+        $r.Code | Should -Be 0
+        $r.Text | Should -Match 'Usage: setup_virtual_machine.cmd'
+        $r.Text | Should -Match '/dryrun'
+        $r.Text | Should -Match '/compact'
+        $r.Text | Should -Match '/rdp'
+        $r.Text | Should -Match '/force'
+        $r.Text | Should -Match '/nopause'
+        $r.Text | Should -Match 'administrator'
+        @(Get-ChildItem $TestDrive -Recurse -File).Count | Should -Be 0
+    }
+
+    It 'rejects unknown switches and quoted empty tokens before native work' {
+        $null = [IO.Directory]::CreateDirectory((Join-Path $TestDrive 'System32'))
+        $unknown = Invoke-VmBatch '/not-a-real-switch' @{ SystemRoot = $TestDrive; PATH = '' }
+        $unknown.Code | Should -Be 2
+        $unknown.Text | Should -Match 'Unknown option'
+        $empty = Invoke-VmBatch '/dryrun "" extra' @{ SystemRoot = $TestDrive; PATH = '' }
+        $empty.Code | Should -Be 2
+        @(Get-ChildItem $TestDrive -Recurse -File).Count | Should -Be 0
+    }
+
+    It 'previews every optional step without writing or pausing' {
+        $r = Invoke-VmBatch '/dryrun /force /rdp /compact /nopause'
+        $r.Code | Should -Be 0
+        $r.Text | Should -Match 'Dry run only'
+        $r.Text | Should -Match 'DRY   Activate the High performance power plan'
+        $r.Text | Should -Match 'DRY   Never turn off the display'
+        $r.Text | Should -Match 'DRY   Never turn off the display on battery'
+        $r.Text | Should -Match 'DRY   Never sleep'
+        $r.Text | Should -Match 'DRY   Never sleep on battery'
+        $r.Text | Should -Match 'DRY   Disable hibernation and Fast Startup'
+        $r.Text | Should -Match 'DRY   Disable SysMain'
+        $r.Text | Should -Match 'DRY   Allow Remote Desktop connections|WARN  Windows Home cannot accept Remote Desktop|WARN  Could not read the Windows edition'
+        $r.Text | Should -Match 'DRY   Clean up superseded update components'
+        $r.Text | Should -Not -Match 'Finished. Restart the virtual machine'
+        $r.Text | Should -Not -Match 'Log:'
+    }
+
+    It 'keeps mutating commands behind the dry-run gate and refuses a physical PC' {
+        $script:VmText | Should -Match '(?m)^if defined DRYRUN goto :detect_vm\r?$'
+        $script:VmText | Should -Match 'if not "%VM%"=="Unknown" goto :apply'
+        $script:VmText | Should -Match 'if defined FORCE goto :apply'
+        $script:VmText | Should -Match 'does not look like a virtual machine'
+        $script:VmText | Should -Not -Match 'HypervisorPresent'
+        $script:VmText | Should -Match 'call :run "%REG%" add "%~1"'
+        $script:VmText | Should -Match 'monitor-timeout-dc 0'
+        $script:VmText | Should -Match 'standby-timeout-dc 0'
+        $script:VmText | Should -Match 'disk-timeout-dc 0'
+        $script:VmText | Should -Match 'WR_VM_SERVICE=SysMain'
+        $script:VmText | Should -Match 'vmicheartbeat'
+        $script:VmText | Should -Not -Match 'findstr.exe" /c:"RUNNING"'
+        $script:VmText | Should -Match 'exit /b %REBOOT_REQUIRED%'
+        $script:VmText | Should -Match 'LINT:IGNORE S019'
+        $script:VmText | Should -Match 'LINT:IGNORE S014'
+        foreach ($line in ($script:VmText -split '\r?\n')) {
+            if ($line -match 'powercfg|Dism\.exe|defrag\.exe|reg\.exe|Enable-NetFirewallRule|Disable-ComputerRestore|Delete-DeliveryOptimizationCache') {
+                if ($line -match 'set "|if defined|rem ') { continue }
+                $line | Should -Match 'call :(?:run|try)|DRYRUN|STEP='
+            }
+        }
+    }
+}
+
+Describe 'Virtual machine setup PowerShell helpers' {
+    It 'classifies <Manufacturer> <Model> as <Kind>' -ForEach @(
+        @{ Manufacturer = 'VMware, Inc.'; Model = 'VMware Virtual Platform'; Kind = 'VMware' }
+        @{ Manufacturer = 'innotek GmbH'; Model = 'VirtualBox'; Kind = 'VirtualBox' }
+        @{ Manufacturer = 'Microsoft Corporation'; Model = 'Virtual Machine'; Kind = 'Hyper-V' }
+        @{ Manufacturer = 'QEMU'; Model = 'Standard PC (i440FX + PIIX, 1996)'; Kind = 'QEMU' }
+        @{ Manufacturer = 'Red Hat'; Model = 'KVM'; Kind = 'QEMU' }
+        @{ Manufacturer = 'Parallels Software International Inc.'; Model = 'Parallels Virtual Platform'; Kind = 'Parallels' }
+        @{ Manufacturer = 'Xen'; Model = 'HVM domU'; Kind = 'Cloud-or-Xen' }
+        @{ Manufacturer = 'Amazon EC2'; Model = 't3.medium'; Kind = 'Cloud-or-Xen' }
+        @{ Manufacturer = 'Google'; Model = 'Google Compute Engine'; Kind = 'Cloud-or-Xen' }
+        @{ Manufacturer = 'To Be Filled By O.E.M.'; Model = 'X570 Taichi'; Kind = 'Unknown' }
+    ) {
+        $priorManufacturer = $env:WR_TEST_MFG
+        $priorModel = $env:WR_TEST_MODEL
+        try {
+            $env:WR_TEST_MFG = $Manufacturer
+            $env:WR_TEST_MODEL = $Model
+            $kind = Invoke-RescueInline -Path (Join-Path $script:Root 'ps\Get-VmHypervisorKind.ps1') -Prelude {
+                function Get-CimInstance {
+                    param($ClassName)
+                    if ($ClassName -ne 'Win32_ComputerSystem') { throw "Unexpected class $ClassName" }
+                    [pscustomobject]@{ Manufacturer = $env:WR_TEST_MFG; Model = $env:WR_TEST_MODEL; HypervisorPresent = $true }
+                }
+            }
+            $kind | Should -BeExactly $Kind
+        } finally {
+            $env:WR_TEST_MFG = $priorManufacturer
+            $env:WR_TEST_MODEL = $priorModel
+        }
+    }
+
+    It 'treats a failed computer inventory as Unknown rather than a virtual machine' {
+        $kind = Invoke-RescueInline -Path (Join-Path $script:Root 'ps\Get-VmHypervisorKind.ps1') -Prelude {
+            function Get-CimInstance { throw 'CIM offline' }
+        }
+        $kind | Should -BeExactly 'Unknown'
+    }
+
+    It 'returns 2 only for a Windows Home edition that cannot host Remote Desktop' {
+        $homeEdition = Invoke-RescueInline -Path (Join-Path $script:Root 'ps\Test-WindowsHomeEdition.ps1') -Prelude {
+            function Get-ItemProperty { [pscustomobject]@{ EditionID = 'CoreSingleLanguage' } }
+        }
+        $pro = Invoke-RescueInline -Path (Join-Path $script:Root 'ps\Test-WindowsHomeEdition.ps1') -Prelude {
+            function Get-ItemProperty { [pscustomobject]@{ EditionID = 'Professional' } }
+        }
+        $failed = @(Invoke-RescueInline -Path (Join-Path $script:Root 'ps\Test-WindowsHomeEdition.ps1') -Prelude {
+            function Get-ItemProperty { throw 'EditionID missing' }
+        })
+        $homeEdition | Should -Be 2
+        $pro | Should -Be 0
+        $failed[-1] | Should -Be 1
+    }
+
+    It 'reports service state from <Name> without reading localized sc.exe text' -ForEach @(
+        @{ Name = 'SysMain'; Status = 'Running'; Code = 2 }
+        @{ Name = 'SysMain'; Status = 'Stopped'; Code = 0 }
+    ) {
+        $priorService = $env:WR_VM_SERVICE
+        $priorStatus = $env:WR_TEST_STATUS
+        try {
+            $env:WR_VM_SERVICE = $Name
+            $env:WR_TEST_STATUS = $Status
+            $code = Invoke-RescueInline -Path (Join-Path $script:Root 'ps\Test-VmServiceState.ps1') -Prelude {
+                function Get-Service {
+                    param($Name)
+                    if ($Name -ne $env:WR_VM_SERVICE) { throw "Unexpected service $Name" }
+                    [pscustomobject]@{ Name = $Name; Status = $env:WR_TEST_STATUS }
+                }
+            }
+            $code | Should -Be $Code
+        } finally {
+            $env:WR_VM_SERVICE = $priorService
+            $env:WR_TEST_STATUS = $priorStatus
+        }
+    }
+
+    It 'returns 3 when the requested guest-tools service is missing' {
+        $prior = $env:WR_VM_SERVICE
+        try {
+            $env:WR_VM_SERVICE = 'VMTools'
+            $code = Invoke-RescueInline -Path (Join-Path $script:Root 'ps\Test-VmServiceState.ps1') -Prelude {
+                function Get-Service {
+                    [CmdletBinding()]
+                    param($Name)
+                    Write-Error -Message "Cannot find any service with service name '$Name'." -ErrorId 'NoServiceFoundForGivenName,Microsoft.PowerShell.Commands.GetServiceCommand' -Category ObjectNotFound -ErrorAction Stop
+                }
+            }
+            $code | Should -Be 3
+        } finally { $env:WR_VM_SERVICE = $prior }
+    }
+
+    It 'opens Remote Desktop firewall rules or returns the failure' {
+        $ok = Invoke-RescueInline -Path (Join-Path $script:Root 'ps\Enable-RemoteDesktopFirewall.ps1') -Prelude {
+            function Enable-NetFirewallRule { param($Group) if ($Group -ne '@FirewallAPI.dll,-28752') { throw "Unexpected group $Group" } }
+        }
+        $failed = @(Invoke-RescueInline -Path (Join-Path $script:Root 'ps\Enable-RemoteDesktopFirewall.ps1') -Prelude {
+            function Enable-NetFirewallRule { throw 'firewall blocked' }
+        })
+        $ok | Should -Be 0
+        $failed[-1] | Should -Be 1
+    }
+
+    It 'disables restore on the system drive or returns the failure' {
+        $ok = Invoke-RescueInline -Path (Join-Path $script:Root 'ps\Disable-SystemDriveRestore.ps1') -Prelude {
+            function Disable-ComputerRestore { param($Drive) if ($Drive -ne ($env:SystemDrive + '\')) { throw "Unexpected drive $Drive" } }
+        }
+        $failed = @(Invoke-RescueInline -Path (Join-Path $script:Root 'ps\Disable-SystemDriveRestore.ps1') -Prelude {
+            function Disable-ComputerRestore { throw 'restore blocked' }
+        })
+        $ok | Should -Be 0
+        $failed[-1] | Should -Be 1
+    }
+
+    It 'clears the Delivery Optimization cache or returns the failure' {
+        $ok = Invoke-RescueInline -Path (Join-Path $script:Root 'ps\Clear-DeliveryOptimizationCache.ps1') -Prelude {
+            function Delete-DeliveryOptimizationCache {
+                [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseApprovedVerbs', '', Justification = 'The stub must use the real Delivery Optimization cmdlet name.')]
+                param([switch]$Force)
+                if (-not $Force) { throw 'Force was not set' }
+            }
+        }
+        $failed = @(Invoke-RescueInline -Path (Join-Path $script:Root 'ps\Clear-DeliveryOptimizationCache.ps1') -Prelude {
+            function Delete-DeliveryOptimizationCache {
+                [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseApprovedVerbs', '', Justification = 'The stub must use the real Delivery Optimization cmdlet name.')]
+                param()
+                throw 'cache blocked'
+            }
+        })
+        $ok | Should -Be 0
+        $failed[-1] | Should -Be 1
+    }
+
+    It 'returns 3 only when the system drive is encrypted' {
+        $clear = Invoke-RescueInline -Path (Join-Path $script:Root 'ps\Test-SystemDriveEncrypted.ps1') -Prelude {
+            function Get-CimInstance { [pscustomobject]@{ DriveLetter = $env:SystemDrive } }
+            function Invoke-CimMethod { [pscustomobject]@{ ConversionStatus = 0 } }
+        }
+        $encrypted = Invoke-RescueInline -Path (Join-Path $script:Root 'ps\Test-SystemDriveEncrypted.ps1') -Prelude {
+            function Get-CimInstance { [pscustomobject]@{ DriveLetter = $env:SystemDrive } }
+            function Invoke-CimMethod { [pscustomobject]@{ ConversionStatus = 1 } }
+        }
+        $failed = Invoke-RescueInline -Path (Join-Path $script:Root 'ps\Test-SystemDriveEncrypted.ps1') -Prelude {
+            function Get-CimInstance { throw 'BitLocker namespace missing' }
+        }
+        $clear | Should -Be 0
+        $encrypted | Should -Be 3
+        $failed | Should -Be 1
+    }
+}

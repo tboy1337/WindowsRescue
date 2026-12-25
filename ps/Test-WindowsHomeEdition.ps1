@@ -1,0 +1,1 @@
+try { $id = [string](Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -Name EditionID -ErrorAction Stop).EditionID; if ([string]::IsNullOrWhiteSpace($id)) { throw 'EditionID is empty.' }; if ($id -like 'Core*') { exit 2 }; exit 0 } catch { Write-Output $_.Exception.Message; exit 1 }
