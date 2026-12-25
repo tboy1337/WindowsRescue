@@ -866,8 +866,9 @@ Describe 'Virtual machine setup PowerShell helpers' {
             $ok | Should -Be 0
             $env:WR_AUTOLOGON_WRITES | Should -Match 'LimitBlankPasswordUse=0\|DWord'
             $env:WR_AUTOLOGON_WRITES | Should -Match 'AutoAdminLogon=1\|String'
-            $env:WR_AUTOLOGON_WRITES | Should -Match 'ForceAutoLogon=1\|String'
-            $env:WR_AUTOLOGON_WRITES | Should -Match 'ForceUnlockLogon=1\|String'
+            $env:WR_AUTOLOGON_WRITES | Should -Match 'ForceAutoLogon=0\|String'
+            $env:WR_AUTOLOGON_WRITES | Should -Match 'ForceUnlockLogon=0\|String'
+            $env:WR_AUTOLOGON_WRITES | Should -Not -Match 'ForceAutoLogon=1\|String'
             $env:WR_AUTOLOGON_WRITES | Should -Match ('DefaultUserName=' + [regex]::Escape($env:USERNAME) + '\|String')
             $env:WR_AUTOLOGON_WRITES | Should -Match 'DefaultPassword=\|String'
 
