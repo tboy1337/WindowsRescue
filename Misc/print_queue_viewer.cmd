@@ -197,11 +197,29 @@ function Show-PrinterMenu {
     }
     catch {
         Write-Host "Error retrieving printers: $($_.Exception.Message)" -ForegroundColor Red
-        Write-Host "You may need administrator privileges to access printer information." -ForegroundColor Yellow
+        Write-Host "The print spooler may be stopped, or printer information may be inaccessible." -ForegroundColor Yellow
         Write-Host "Press any key to exit..."
         Wait-ForUserKey
-        throw
+        $script:QueueError = $true
+        return $null
     }
+}
+
+function Get-QueuedPrintJobById {
+    <#
+    .SYNOPSIS
+        Returns the queued job with the given ID, if it is still present.
+    #>
+    [CmdletBinding()]
+    param (
+        [Parameter(Mandatory = $true)]
+        [ValidateNotNull()]
+        $Printer,
+        [Parameter(Mandatory = $true)]
+        $JobId
+    )
+
+    return @(Get-PrintJob -PrinterObject $Printer -ErrorAction Stop | Where-Object { $_.ID -eq $JobId })
 }
 
 function Show-PrintQueue {
@@ -315,7 +333,14 @@ function Show-PrintQueue {
                             }
                             try {
                                 Remove-PrintJob -InputObject $jobToCancel -ErrorAction Stop
-                                Write-Host "Job cancelled successfully!" -ForegroundColor Green
+                                $stillQueued = @(Get-QueuedPrintJobById -Printer $Printer -JobId $jobToCancel.ID)
+                                if ($stillQueued.Count -gt 0) {
+                                    $script:QueueError = $true
+                                    Write-Host ("Cancellation requested, but job {0} is still in the queue ({1})." -f $jobToCancel.ID, $stillQueued[0].JobStatus) -ForegroundColor Yellow
+                                }
+                                else {
+                                    Write-Host "Job cancelled successfully!" -ForegroundColor Green
+                                }
                             }
                             catch {
                                 $script:QueueError = $true
@@ -334,13 +359,11 @@ function Show-PrintQueue {
                         $confirm = Read-Host
                         if ($confirm -eq 'Y') {
                             Write-Host "Cancelling all jobs..." -ForegroundColor Yellow
-                            $cancelledCount = 0
                             $errorCount = 0
 
                             foreach ($job in $jobs) {
                                 try {
                                     Remove-PrintJob -InputObject $job -ErrorAction Stop
-                                    $cancelledCount++
                                 }
                                 catch {
                                     $script:QueueError = $true
@@ -349,8 +372,29 @@ function Show-PrintQueue {
                                 }
                             }
 
-                            if ($cancelledCount -gt 0) {
-                                Write-Host "$cancelledCount job(s) cancelled successfully!" -ForegroundColor Green
+                            $remainingJobs = @()
+                            $queueVerified = $false
+                            try {
+                                $remainingIds = @($jobs | ForEach-Object { $_.ID })
+                                $remainingJobs = @(Get-PrintJob -PrinterObject $Printer -ErrorAction Stop | Where-Object { $remainingIds -contains $_.ID })
+                                $queueVerified = $true
+                            }
+                            catch {
+                                $script:QueueError = $true
+                                Write-Host "Error verifying cancelled jobs: $($_.Exception.Message)" -ForegroundColor Red
+                            }
+                            if ($queueVerified) {
+                                $removedCount = $jobs.Count - $remainingJobs.Count
+                                if ($removedCount -gt 0 -and $remainingJobs.Count -eq 0 -and $errorCount -eq 0) {
+                                    Write-Host "$removedCount job(s) cancelled successfully!" -ForegroundColor Green
+                                }
+                                elseif ($removedCount -gt 0) {
+                                    Write-Host "$removedCount job(s) left the queue." -ForegroundColor Green
+                                }
+                                if ($remainingJobs.Count -gt 0) {
+                                    $script:QueueError = $true
+                                    Write-Host ("{0} job(s) still in the queue after cancellation." -f $remainingJobs.Count) -ForegroundColor Yellow
+                                }
                             }
                             if ($errorCount -gt 0) {
                                 Write-Host "$errorCount job(s) could not be cancelled." -ForegroundColor Red
@@ -421,13 +465,23 @@ function Start-PrintQueueManager {
         if ((Show-PrintQueue -Printer $selectedPrinter) -eq 'Quit') { break }
     }
 
-    Write-Host "Goodbye!" -ForegroundColor Yellow
+    if (-not $script:QueueError) {
+        Write-Host "Goodbye!" -ForegroundColor Yellow
+    }
 }
 
 # Script execution starts here
 if ($MyInvocation.InvocationName -ne '.') {
-    Import-Module PrintManagement -ErrorAction Stop
     $script:QueueError = $false
-    Start-PrintQueueManager
+    try {
+        Import-Module PrintManagement -ErrorAction Stop
+    }
+    catch {
+        Write-Host "Error loading PrintManagement: $($_.Exception.Message)" -ForegroundColor Red
+        $script:QueueError = $true
+    }
+    if (-not $script:QueueError) {
+        Start-PrintQueueManager
+    }
     if ($script:QueueError) { exit 1 }
 }

@@ -180,7 +180,9 @@ Describe 'Print queue target and cancellation' {
         Mock Write-Host {}
         Mock Read-Host { $script:Answers.Dequeue() }
         Mock Get-PrintJob { $script:Jobs }
-        Mock Remove-PrintJob {}
+        Mock Remove-PrintJob {
+            $script:Jobs = @($script:Jobs | Where-Object { $_.ID -ne $InputObject.ID })
+        }
     }
 
     It 'requires confirmation for either cancellation and ignores out-of-range jobs' {
@@ -192,9 +194,11 @@ Describe 'Print queue target and cancellation' {
 
     It 'acts only on the confirmed job object from the selected printer object' {
         foreach ($answer in '2','y','Q') { $script:Answers.Enqueue($answer) }
+        $cancelledJob = $script:Jobs[1]
         Show-PrintQueue $script:Selected | Should -Be 'Quit'
-        Should -Invoke Get-PrintJob -Times 2 -Exactly -ParameterFilter { [object]::ReferenceEquals($PrinterObject,$script:Selected) }
-        Should -Invoke Remove-PrintJob -Times 1 -Exactly -ParameterFilter { [object]::ReferenceEquals($InputObject,$script:Jobs[1]) }
+        Should -Invoke Get-PrintJob -Times 3 -Exactly -ParameterFilter { [object]::ReferenceEquals($PrinterObject,$script:Selected) }
+        Should -Invoke Remove-PrintJob -Times 1 -Exactly -ParameterFilter { [object]::ReferenceEquals($InputObject,$cancelledJob) }
+        $script:QueueError | Should -BeFalse
     }
 
     It 'attempts the displayed snapshot and retains partial cancellation failures' {
@@ -212,6 +216,49 @@ Describe 'Print queue target and cancellation' {
         Should -Invoke Remove-PrintJob -Times 1 -Exactly -ParameterFilter { [object]::ReferenceEquals($InputObject,$script:Jobs[0]) }
         Should -Invoke Remove-PrintJob -Times 1 -Exactly -ParameterFilter { [object]::ReferenceEquals($InputObject,$script:Jobs[1]) }
         Should -Invoke Remove-PrintJob -Times 0 -Exactly -ParameterFilter { [object]::ReferenceEquals($InputObject,$script:LaterJob) }
+        $script:QueueError | Should -BeTrue
+    }
+
+    It 'does not report success when a cancelled job is still queued' {
+        foreach ($answer in '1','y','Q') { $script:Answers.Enqueue($answer) }
+        $script:HostLines = New-Object System.Collections.Generic.List[string]
+        Mock Write-Host { if ($null -ne $Object) { $script:HostLines.Add([string]$Object) } }
+        Mock Remove-PrintJob {}
+        Show-PrintQueue $script:Selected | Should -Be 'Quit'
+        Should -Invoke Remove-PrintJob -Times 1 -Exactly
+        $script:QueueError | Should -BeTrue
+        ($script:HostLines -join "`n") | Should -Not -Match 'Job cancelled successfully'
+        ($script:HostLines -join "`n") | Should -Match 'still in the queue'
+    }
+
+    It 'does not report a full clear when cancelled jobs remain queued' {
+        foreach ($answer in 'A','Y','Q') { $script:Answers.Enqueue($answer) }
+        $script:HostLines = New-Object System.Collections.Generic.List[string]
+        Mock Write-Host { if ($null -ne $Object) { $script:HostLines.Add([string]$Object) } }
+        Mock Remove-PrintJob {}
+        Show-PrintQueue $script:Selected | Should -Be 'Quit'
+        Should -Invoke Remove-PrintJob -Times 2 -Exactly
+        $script:QueueError | Should -BeTrue
+        ($script:HostLines -join "`n") | Should -Not -Match 'job\(s\) cancelled successfully'
+        ($script:HostLines -join "`n") | Should -Match 'still in the queue'
+    }
+}
+
+Describe 'Print queue printer enumeration failures' {
+    BeforeAll {
+        function Get-Printer { throw 'Unexpected printer enumeration' }
+    }
+    BeforeEach {
+        $script:QueueError = $false
+        Mock Clear-Host {}
+        Mock Wait-ForUserKey {}
+        Mock Write-Host {}
+        Mock Get-Printer { throw 'The spooler service is not reachable.' }
+    }
+
+    It 'returns without throwing when printers cannot be listed' {
+        { Show-PrinterMenu } | Should -Not -Throw
+        Show-PrinterMenu | Should -BeNullOrEmpty
         $script:QueueError | Should -BeTrue
     }
 }
