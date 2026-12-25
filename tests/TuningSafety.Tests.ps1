@@ -647,7 +647,8 @@ Describe 'Virtual machine setup launcher' {
         $r.Text | Should -Match 'DRY   Disable workstation locking'
         $r.Text | Should -Match 'DRY   Do not password-protect the screen saver'
         $r.Text | Should -Match 'DRY   Allow password sign-in for Enhanced Session Mode'
-        $r.Text | Should -Match 'DRY   Disable automatic console sign-in'
+        $r.Text | Should -Match 'DRY   Allow blank passwords for Enhanced Session Mode'
+        $r.Text | Should -Match 'DRY   Sign in automatically when the account has no password|WARN  Automatic sign-in was skipped'
         $r.Text | Should -Match 'DRY   Allow Remote Desktop connections|WARN  Windows Home cannot accept Remote Desktop|WARN  Could not read the Windows edition'
         $r.Text | Should -Match 'DRY   Clean up superseded update components'
         $r.Text | Should -Not -Match 'Finished. Restart the virtual machine'
@@ -675,8 +676,9 @@ Describe 'Virtual machine setup launcher' {
         $script:VmText | Should -Match 'DevicePasswordLessBuildVersion'
         $script:VmText | Should -Match 'AutoAdminLogon'
         $script:VmText | Should -Match 'ForceAutoLogon'
-        $script:VmText | Should -Match 'Disable automatic console sign-in'
-        $script:VmText | Should -Not -Match 'Enable automatic sign-in for a passwordless account'
+        $script:VmText | Should -Match 'LimitBlankPasswordUse'
+        $script:VmText | Should -Match 'Sign in automatically when the account has no password'
+        $script:VmText | Should -Not -Match 'Disable automatic console sign-in'
         $script:VmText | Should -Match '(?s)Never end a disconnected Remote Desktop session.*Do not display the lock screen.*if not defined RDP goto :after_rdp'
         $script:VmText | Should -Match 'WR_VM_SERVICE=SysMain'
         $script:VmText | Should -Match 'vmicheartbeat'
@@ -843,29 +845,54 @@ Describe 'Virtual machine setup PowerShell helpers' {
         $failed | Should -Be 1
     }
 
-    It 'disables console automatic sign-in so Enhanced Session can own the desktop' {
+    It 'signs in a passwordless account automatically and skips a password-protected account' {
         $priorWrites = $env:WR_AUTOLOGON_WRITES
         try {
             $env:WR_AUTOLOGON_WRITES = ''
-            $ok = Invoke-RescueInline -Path (Join-Path $script:Root 'ps\Disable-VmAutoLogon.ps1') -Prelude {
+            $ok = Invoke-RescueInline -Path (Join-Path $script:Root 'ps\Enable-VmPasswordlessLogon.ps1') -Prelude {
+                function Get-LocalUser {
+                    [CmdletBinding()]
+                    param([string]$Name)
+                    if ($Name -ne $env:USERNAME) { throw "Unexpected user $Name" }
+                    [pscustomobject]@{ Name = $Name; PasswordRequired = $false }
+                }
                 function New-ItemProperty {
                     [CmdletBinding()]
                     param($LiteralPath, $Name, $Value, $PropertyType, [switch]$Force)
-                    if ($LiteralPath -ne 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon') {
-                        throw "Unexpected path $LiteralPath"
-                    }
-                    if ($PropertyType -ne 'String') { throw "Unexpected type $PropertyType" }
                     if (-not $Force) { throw 'Force was not set' }
-                    $env:WR_AUTOLOGON_WRITES += "$Name=$Value;"
+                    $env:WR_AUTOLOGON_WRITES += "$LiteralPath|$Name=$Value|$PropertyType;"
                 }
             }
             $ok | Should -Be 0
-            $env:WR_AUTOLOGON_WRITES | Should -Match 'AutoAdminLogon=0;'
-            $env:WR_AUTOLOGON_WRITES | Should -Match 'ForceAutoLogon=0;'
-            $env:WR_AUTOLOGON_WRITES | Should -Match 'DefaultPassword=;'
+            $env:WR_AUTOLOGON_WRITES | Should -Match 'LimitBlankPasswordUse=0\|DWord'
+            $env:WR_AUTOLOGON_WRITES | Should -Match 'AutoAdminLogon=1\|String'
+            $env:WR_AUTOLOGON_WRITES | Should -Match 'ForceAutoLogon=1\|String'
+            $env:WR_AUTOLOGON_WRITES | Should -Match 'ForceUnlockLogon=1\|String'
+            $env:WR_AUTOLOGON_WRITES | Should -Match ('DefaultUserName=' + [regex]::Escape($env:USERNAME) + '\|String')
+            $env:WR_AUTOLOGON_WRITES | Should -Match 'DefaultPassword=\|String'
 
-            $failed = @(Invoke-RescueInline -Path (Join-Path $script:Root 'ps\Disable-VmAutoLogon.ps1') -Prelude {
-                function New-ItemProperty { throw 'Winlogon write blocked' }
+            $env:WR_AUTOLOGON_WRITES = ''
+            $skipped = Invoke-RescueInline -Path (Join-Path $script:Root 'ps\Enable-VmPasswordlessLogon.ps1') -Prelude {
+                function Get-LocalUser {
+                    [CmdletBinding()]
+                    param([string]$Name)
+                    if ([string]::IsNullOrWhiteSpace($Name)) { throw 'Name is missing' }
+                    [pscustomobject]@{ Name = $Name; PasswordRequired = $true }
+                }
+                function New-ItemProperty {
+                    [CmdletBinding()]
+                    param($LiteralPath, $Name, $Value, $PropertyType, [switch]$Force)
+                    if (-not $Force) { throw 'Force was not set' }
+                    $env:WR_AUTOLOGON_WRITES += "$LiteralPath|$Name=$Value|$PropertyType;"
+                }
+            }
+            $skipped | Should -Be 2
+            $env:WR_AUTOLOGON_WRITES | Should -Match 'AutoAdminLogon=0\|String'
+            $env:WR_AUTOLOGON_WRITES | Should -Match 'ForceAutoLogon=0\|String'
+            $env:WR_AUTOLOGON_WRITES | Should -Not -Match 'LimitBlankPasswordUse=0'
+
+            $failed = @(Invoke-RescueInline -Path (Join-Path $script:Root 'ps\Enable-VmPasswordlessLogon.ps1') -Prelude {
+                function Get-LocalUser { throw 'account missing' }
             })
             $failed[-1] | Should -Be 1
         } finally {

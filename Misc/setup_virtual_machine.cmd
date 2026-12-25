@@ -156,10 +156,28 @@ set "STEP=Do not password-protect the screen saver"
 call :string "HKCU\Control Panel\Desktop" ScreenSaverIsSecure 0
 set "STEP=Allow password sign-in for Enhanced Session Mode"
 call :dword "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\PasswordLess\Device" DevicePasswordLessBuildVersion 0
-rem Console auto-logon races Hyper-V Enhanced Session Mode and blocks the desktop.
-set "STEP=Disable automatic console sign-in"
-call :run "%PSEXE%" -NoLogo -NoProfile -NonInteractive -Command "try { $path = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon'; New-ItemProperty -LiteralPath $path -Name AutoAdminLogon -Value '0' -PropertyType String -Force -ErrorAction Stop | Out-Null; New-ItemProperty -LiteralPath $path -Name ForceAutoLogon -Value '0' -PropertyType String -Force -ErrorAction Stop | Out-Null; New-ItemProperty -LiteralPath $path -Name DefaultPassword -Value '' -PropertyType String -Force -ErrorAction Stop | Out-Null; exit 0 } catch { Write-Output $_.Exception.Message; exit 1 }"
+rem Enhanced Session Mode is RDP, which otherwise rejects a blank password.
+set "STEP=Allow blank passwords for Enhanced Session Mode"
+call :dword "HKLM\SYSTEM\CurrentControlSet\Control\Lsa" LimitBlankPasswordUse 0
+set "STEP=Sign in automatically when the account has no password"
+if defined DRYRUN (
+    call :log "DRY   %STEP%"
+    goto :after_autologon
+)
+"%PSEXE%" -NoLogo -NoProfile -NonInteractive -Command "try { $name = [string]$env:USERNAME; if ([string]::IsNullOrWhiteSpace($name)) { throw 'USERNAME is missing.' }; $user = Get-LocalUser -Name $name -ErrorAction Stop; if ($null -eq $user) { throw 'The local account was not found.' }; $winlogon = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon'; if ([bool]$user.PasswordRequired) { New-ItemProperty -LiteralPath $winlogon -Name AutoAdminLogon -Value '0' -PropertyType String -Force -ErrorAction Stop | Out-Null; New-ItemProperty -LiteralPath $winlogon -Name ForceAutoLogon -Value '0' -PropertyType String -Force -ErrorAction Stop | Out-Null; exit 2 }; $lsa = 'HKLM:\SYSTEM\CurrentControlSet\Control\Lsa'; $domain = [string]$env:COMPUTERNAME; if ([string]::IsNullOrWhiteSpace($domain)) { throw 'COMPUTERNAME is missing.' }; New-ItemProperty -LiteralPath $lsa -Name LimitBlankPasswordUse -Value 0 -PropertyType DWord -Force -ErrorAction Stop | Out-Null; New-ItemProperty -LiteralPath $winlogon -Name AutoAdminLogon -Value '1' -PropertyType String -Force -ErrorAction Stop | Out-Null; New-ItemProperty -LiteralPath $winlogon -Name ForceAutoLogon -Value '1' -PropertyType String -Force -ErrorAction Stop | Out-Null; New-ItemProperty -LiteralPath $winlogon -Name ForceUnlockLogon -Value '1' -PropertyType String -Force -ErrorAction Stop | Out-Null; New-ItemProperty -LiteralPath $winlogon -Name DefaultUserName -Value $name -PropertyType String -Force -ErrorAction Stop | Out-Null; New-ItemProperty -LiteralPath $winlogon -Name DefaultDomainName -Value $domain -PropertyType String -Force -ErrorAction Stop | Out-Null; New-ItemProperty -LiteralPath $winlogon -Name DefaultPassword -Value '' -PropertyType String -Force -ErrorAction Stop | Out-Null; exit 0 } catch { Write-Output $_.Exception.Message; exit 1 }" >nul 2>&1
+set "RC=%ERRORLEVEL%"
+if "%RC%"=="0" (
+    call :log "OK    %STEP%"
+    goto :after_autologon
+)
+if "%RC%"=="2" (
+    call :log "WARN  Automatic sign-in was skipped because the account requires a password."
+    goto :after_autologon
+)
+set "FAILED=1"
+call :log "ERROR %STEP% - exit code %RC%"
 
+:after_autologon
 if not defined RDP goto :after_rdp
 "%PSEXE%" -NoLogo -NoProfile -NonInteractive -Command "try { $id = [string](Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -Name EditionID -ErrorAction Stop).EditionID; if ([string]::IsNullOrWhiteSpace($id)) { throw 'EditionID is empty.' }; if ($id -like 'Core*') { exit 2 }; exit 0 } catch { Write-Output $_.Exception.Message; exit 1 }" >nul 2>&1
 set "RC=%ERRORLEVEL%"
