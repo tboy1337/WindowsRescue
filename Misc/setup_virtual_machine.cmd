@@ -102,6 +102,16 @@ set "STEP=Never spin down disks on battery"
 call :run "%POWERCFG%" /change disk-timeout-dc 0
 set "STEP=Disable hibernation and Fast Startup"
 call :run "%POWERCFG%" /hibernate off
+set "STEP=Do not require a password on wake-up"
+rem Powercfg index writes still trip Blinter's long-parameter style rule.
+rem LINT:IGNORE S014
+call :run "%POWERCFG%" /setacvalueindex SCHEME_CURRENT SUB_NONE CONSOLELOCK 0
+set "STEP=Do not require a password on wake-up on battery"
+rem Powercfg index writes still trip Blinter's long-parameter style rule.
+rem LINT:IGNORE S014
+call :run "%POWERCFG%" /setdcvalueindex SCHEME_CURRENT SUB_NONE CONSOLELOCK 0
+set "STEP=Apply the wake-up password setting"
+call :run "%POWERCFG%" /setactive SCHEME_CURRENT
 
 rem Background work that costs host disk and network for little gain.
 set "STEP=Disable SysMain"
@@ -127,6 +137,44 @@ call :dword "HKCU\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManag
 set "STEP=Show file extensions"
 call :dword "HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced" HideFileExt 0
 
+rem Enhanced Session Mode uses RDP. Keep a disconnected guest session signed in.
+set "STEP=Never end a disconnected Remote Desktop session"
+call :dword "HKLM\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services" MaxDisconnectionTime 0
+set "STEP=Never end an idle Remote Desktop session"
+call :dword "HKLM\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services" MaxIdleTime 0
+set "STEP=Never end an active Remote Desktop session"
+call :dword "HKLM\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services" MaxConnectionTime 0
+set "STEP=Do not log off when Remote Desktop time limits are reached"
+call :dword "HKLM\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services" fResetBroken 0
+
+rem Keep Enhanced Session reconnects on the signed-in desktop.
+set "STEP=Do not display the lock screen"
+call :dword "HKLM\SOFTWARE\Policies\Microsoft\Windows\Personalization" NoLockScreen 1
+set "STEP=Disable workstation locking"
+call :dword "HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System" DisableLockWorkstation 1
+set "STEP=Do not password-protect the screen saver"
+call :string "HKCU\Control Panel\Desktop" ScreenSaverIsSecure 0
+set "STEP=Allow password sign-in for Enhanced Session Mode"
+call :dword "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\PasswordLess\Device" DevicePasswordLessBuildVersion 0
+set "STEP=Enable automatic sign-in for a passwordless account"
+if defined DRYRUN (
+    call :log "DRY   %STEP%"
+    goto :after_autologon
+)
+"%PSEXE%" -NoLogo -NoProfile -NonInteractive -Command "try { $name = [string]$env:USERNAME; if ([string]::IsNullOrWhiteSpace($name)) { throw 'USERNAME is missing.' }; $user = Get-LocalUser -Name $name -ErrorAction Stop; if ($null -eq $user) { throw 'The local account was not found.' }; if ([bool]$user.PasswordRequired) { exit 2 }; $path = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon'; $domain = [string]$env:COMPUTERNAME; if ([string]::IsNullOrWhiteSpace($domain)) { throw 'COMPUTERNAME is missing.' }; New-ItemProperty -LiteralPath $path -Name AutoAdminLogon -Value '1' -PropertyType String -Force -ErrorAction Stop | Out-Null; New-ItemProperty -LiteralPath $path -Name ForceAutoLogon -Value '1' -PropertyType String -Force -ErrorAction Stop | Out-Null; New-ItemProperty -LiteralPath $path -Name DefaultUserName -Value $name -PropertyType String -Force -ErrorAction Stop | Out-Null; New-ItemProperty -LiteralPath $path -Name DefaultDomainName -Value $domain -PropertyType String -Force -ErrorAction Stop | Out-Null; New-ItemProperty -LiteralPath $path -Name DefaultPassword -Value '' -PropertyType String -Force -ErrorAction Stop | Out-Null; exit 0 } catch { Write-Output $_.Exception.Message; exit 1 }" >nul 2>&1
+set "RC=%ERRORLEVEL%"
+if "%RC%"=="0" (
+    call :log "OK    %STEP%"
+    goto :after_autologon
+)
+if "%RC%"=="2" (
+    call :log "WARN  Automatic sign-in was skipped because the account requires a password."
+    goto :after_autologon
+)
+set "FAILED=1"
+call :log "ERROR %STEP% - exit code %RC%"
+
+:after_autologon
 if not defined RDP goto :after_rdp
 "%PSEXE%" -NoLogo -NoProfile -NonInteractive -Command "try { $id = [string](Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -Name EditionID -ErrorAction Stop).EditionID; if ([string]::IsNullOrWhiteSpace($id)) { throw 'EditionID is empty.' }; if ($id -like 'Core*') { exit 2 }; exit 0 } catch { Write-Output $_.Exception.Message; exit 1 }" >nul 2>&1
 set "RC=%ERRORLEVEL%"

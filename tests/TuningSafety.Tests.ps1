@@ -635,7 +635,19 @@ Describe 'Virtual machine setup launcher' {
         $r.Text | Should -Match 'DRY   Never sleep'
         $r.Text | Should -Match 'DRY   Never sleep on battery'
         $r.Text | Should -Match 'DRY   Disable hibernation and Fast Startup'
+        $r.Text | Should -Match 'DRY   Do not require a password on wake-up'
+        $r.Text | Should -Match 'DRY   Do not require a password on wake-up on battery'
+        $r.Text | Should -Match 'DRY   Apply the wake-up password setting'
         $r.Text | Should -Match 'DRY   Disable SysMain'
+        $r.Text | Should -Match 'DRY   Never end a disconnected Remote Desktop session'
+        $r.Text | Should -Match 'DRY   Never end an idle Remote Desktop session'
+        $r.Text | Should -Match 'DRY   Never end an active Remote Desktop session'
+        $r.Text | Should -Match 'DRY   Do not log off when Remote Desktop time limits are reached'
+        $r.Text | Should -Match 'DRY   Do not display the lock screen'
+        $r.Text | Should -Match 'DRY   Disable workstation locking'
+        $r.Text | Should -Match 'DRY   Do not password-protect the screen saver'
+        $r.Text | Should -Match 'DRY   Allow password sign-in for Enhanced Session Mode'
+        $r.Text | Should -Match 'DRY   Enable automatic sign-in for a passwordless account|WARN  Automatic sign-in was skipped'
         $r.Text | Should -Match 'DRY   Allow Remote Desktop connections|WARN  Windows Home cannot accept Remote Desktop|WARN  Could not read the Windows edition'
         $r.Text | Should -Match 'DRY   Clean up superseded update components'
         $r.Text | Should -Not -Match 'Finished. Restart the virtual machine'
@@ -652,6 +664,17 @@ Describe 'Virtual machine setup launcher' {
         $script:VmText | Should -Match 'monitor-timeout-dc 0'
         $script:VmText | Should -Match 'standby-timeout-dc 0'
         $script:VmText | Should -Match 'disk-timeout-dc 0'
+        $script:VmText | Should -Match 'CONSOLELOCK 0'
+        $script:VmText | Should -Match 'MaxDisconnectionTime'
+        $script:VmText | Should -Match 'MaxIdleTime'
+        $script:VmText | Should -Match 'MaxConnectionTime'
+        $script:VmText | Should -Match 'fResetBroken'
+        $script:VmText | Should -Match 'NoLockScreen'
+        $script:VmText | Should -Match 'DisableLockWorkstation'
+        $script:VmText | Should -Match 'ScreenSaverIsSecure'
+        $script:VmText | Should -Match 'DevicePasswordLessBuildVersion'
+        $script:VmText | Should -Match 'AutoAdminLogon'
+        $script:VmText | Should -Match '(?s)Never end a disconnected Remote Desktop session.*Do not display the lock screen.*if not defined RDP goto :after_rdp'
         $script:VmText | Should -Match 'WR_VM_SERVICE=SysMain'
         $script:VmText | Should -Match 'vmicheartbeat'
         $script:VmText | Should -Not -Match 'findstr.exe" /c:"RUNNING"'
@@ -815,5 +838,56 @@ Describe 'Virtual machine setup PowerShell helpers' {
         $clear | Should -Be 0
         $encrypted | Should -Be 3
         $failed | Should -Be 1
+    }
+
+    It 'enables automatic sign-in only for a passwordless local account' {
+        $priorWrites = $env:WR_AUTOLOGON_WRITES
+        try {
+            $env:WR_AUTOLOGON_WRITES = ''
+            $ok = Invoke-RescueInline -Path (Join-Path $script:Root 'ps\Enable-VmAutoLogon.ps1') -Prelude {
+                function Get-LocalUser {
+                    [CmdletBinding()]
+                    param([string]$Name)
+                    if ($Name -ne $env:USERNAME) { throw "Unexpected user $Name" }
+                    [pscustomobject]@{ Name = $Name; PasswordRequired = $false }
+                }
+                function New-ItemProperty {
+                    [CmdletBinding()]
+                    param($LiteralPath, $Name, $Value, $PropertyType, [switch]$Force)
+                    if ($LiteralPath -ne 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon') {
+                        throw "Unexpected path $LiteralPath"
+                    }
+                    if ($PropertyType -ne 'String') { throw "Unexpected type $PropertyType" }
+                    if (-not $Force) { throw 'Force was not set' }
+                    $env:WR_AUTOLOGON_WRITES += "$Name=$Value;"
+                }
+            }
+            $ok | Should -Be 0
+            $env:WR_AUTOLOGON_WRITES | Should -Match 'AutoAdminLogon=1;'
+            $env:WR_AUTOLOGON_WRITES | Should -Match ('DefaultUserName=' + [regex]::Escape($env:USERNAME) + ';')
+            $env:WR_AUTOLOGON_WRITES | Should -Match 'DefaultPassword=;'
+
+            $env:WR_AUTOLOGON_WRITES = 'unchanged'
+            $skipped = Invoke-RescueInline -Path (Join-Path $script:Root 'ps\Enable-VmAutoLogon.ps1') -Prelude {
+                function Get-LocalUser {
+                    [CmdletBinding()]
+                    param([string]$Name)
+                    if ([string]::IsNullOrWhiteSpace($Name)) { throw 'Name is missing' }
+                    [pscustomobject]@{ Name = $Name; PasswordRequired = $true }
+                }
+                function New-ItemProperty {
+                    throw 'Automatic sign-in must not write Winlogon values for a password-protected account.'
+                }
+            }
+            $skipped | Should -Be 2
+            $env:WR_AUTOLOGON_WRITES | Should -Be 'unchanged'
+
+            $failed = @(Invoke-RescueInline -Path (Join-Path $script:Root 'ps\Enable-VmAutoLogon.ps1') -Prelude {
+                function Get-LocalUser { throw 'account missing' }
+            })
+            $failed[-1] | Should -Be 1
+        } finally {
+            $env:WR_AUTOLOGON_WRITES = $priorWrites
+        }
     }
 }
